@@ -1,4 +1,4 @@
-# knowledge-base-smart-assistant
+﻿# knowledge-base-smart-assistant
 
 为多租户 PaaS 平台 `app.xxx` 提供智能支持的子应用（`support-assistant.app.xxx`）。
 
@@ -10,7 +10,7 @@
 - 回归测试数据：[testdata/README.md](testdata/README.md)
 
 ```bash
-python -m unittest discover -s tests -v  # 代码测试（278 个，含真 HTTP 假网关/假 Jira，全部离线；2 个按环境跳过）
+python -m unittest discover -s tests -v  # 代码测试（294 个，含真 HTTP 假网关/假 Jira，全部离线；2 个按环境跳过）
 python testdata/tools/check_fixtures.py  # 测试数据自洽校验，退出码 0 为健康
 ```
 
@@ -87,7 +87,7 @@ jira:
   api_version: 2               # 用 3 时评论自动转 ADF
   projects: [SUP]              # 白名单为空时永不自动发送
   auto_send: false             # 先只出草稿；策略稳定后再考虑打开
-  auto_send_min_confidence: 0.75   # 与 blocker 是两把锁：置信度不够也不自动发
+  auto_send_min_confidence: 0.70   # 与 blocker 是两把锁：置信度不够也不自动发（只允许 high 就调到 0.75）
 ```
 
 - 队列落 `data/jira/drafts.jsonl`、事件落 `data/jira/events.jsonl`（均已 gitignore）。文件队列按**单写入者**设计：多实例部署需要共享卷，或把队列迁到 PG。
@@ -105,7 +105,9 @@ jira:
 | ranking | 0.15 | 首位候选的分数是否明确 |
 | freshness | 0.15 | 是否主要依据废弃文档 |
 
-两条**后置封顶**保证分数不虚高：没有配置模型（只给参考资料）最高 0.35；模型拒答最高 0.20。等级：≥0.75 high、≥0.50 medium、其余 low。自动发送要求 `置信度 ≥ auto_send_min_confidence`（默认 0.75）**且** 无 blocker——两者是两把锁，任一不满足都留人工确认，并在 `blockers` 里留下 `low_confidence:0.74` 这样的具体原因。
+两条**后置封顶**保证分数不虚高：没有配置模型（只给参考资料）最高 0.35；模型拒答最高 0.20。等级：≥0.75 high、≥0.50 medium、其余 low。自动发送要求 `置信度 ≥ auto_send_min_confidence`（默认 0.70）**且** 无 blocker——两者是两把锁，任一不满足都留人工确认，并在 `blockers` 里留下 `low_confidence:0.74` 这样的具体原因。
+
+默认阈值 0.70 是一道明确的取舍：它让「证据扎实、但只有 L3 启发式重排」的草稿（实测 0.74）可以自动发送；如果你只允许 high 级（≥0.75，例如有 L1/L2 重排的部署）自动发送，把它调回 0.75 即可。等级标签与阈值是两个概念：标签反映证据强度，阈值是策略，阈值可以低于标签线。
 
 ## 会话记忆（`/v1/chat`）
 

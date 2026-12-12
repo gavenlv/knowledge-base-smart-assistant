@@ -46,7 +46,7 @@ python scripts/jira.py list [--status draft] [--json]
 python scripts/jira.py show <draft_id>
 python scripts/jira.py confirm <draft_id>      # the only command that writes to Jira
 python scripts/jira.py reject <draft_id> --reason "handled manually"
-python -m unittest discover -s tests -v        # observed: Ran 293 tests, OK (skipped=2), ~21 s
+python -m unittest discover -s tests -v        # observed: Ran 294 tests, OK (skipped=2), ~21 s
 python testdata/tools/check_fixtures.py        # exit 0 = fixtures healthy; -v prints fidelity estimates
 ```
 
@@ -395,7 +395,7 @@ against the project root.
 | `ingest` | `root` (`testdata`), `docs_root`, `adversarial_root`, `index_path`, `max_chunk_chars` (1200), `min_chunk_chars` (80) | - |
 | `answer` | `max_context_chars` (6000), `max_tokens` (900), `temperature` (0.2), `min_candidates` (1), `max_chunks_per_doc` (3), `dedup_threshold` (0.9), `history_turns` (4) | - |
 | `chat` | `enabled` (true), `root` (`data/chat`), `history_turns` (4), `max_turns` (50), `rewrite` (true), `max_rewrite_chars` (300), `timeout_s` (8) | `SA_CHAT_ENABLED` |
-| `jira` | `enabled` (false), `base_url`, `auth` (`basic`), `email`, `api_version` (2), `jql`, `projects` (`[]`), `max_results` (10), `auto_send` (false), `auto_send_min_confidence` (0.75), `min_citations` (1), `max_draft_chars` (4000), `require_no_deprecated` (true), `mark_label`, `tenant_id`, `timeout_s` (15), `queue_path`, `state_path` | `JIRA_ENABLED`, `JIRA_BASE_URL`, `JIRA_AUTH`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_API_VERSION`, `JIRA_JQL`, `JIRA_PROJECTS`, `JIRA_AUTO_SEND` |
+| `jira` | `enabled` (false), `base_url`, `auth` (`basic`), `email`, `api_version` (2), `jql`, `projects` (`[]`), `max_results` (10), `auto_send` (false), `auto_send_min_confidence` (0.70), `min_citations` (1), `max_draft_chars` (4000), `require_no_deprecated` (true), `mark_label`, `tenant_id`, `timeout_s` (15), `queue_path`, `state_path` | `JIRA_ENABLED`, `JIRA_BASE_URL`, `JIRA_AUTH`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_API_VERSION`, `JIRA_JQL`, `JIRA_PROJECTS`, `JIRA_AUTO_SEND` |
 
 The committed example sets `rerank.l2.timeout_s: 20` for local debugging; the code default, and the production
 value, is `3.0`, because widening it reintroduces the latency spikes the degradation path exists to prevent.
@@ -520,7 +520,10 @@ regression is a failing test.
 
 Two post-caps keep the number from inflating: a draft built without a model is capped at 0.35 (it is a list of
 pointers, not a conclusion) and a refused answer at 0.20 (an explicit "I do not know" must never look merely
-uncertain). Levels: `high` at >= 0.75, `medium` at >= 0.50, otherwise `low`.
+uncertain). Levels: `high` at >= 0.75, `medium` at >= 0.50, otherwise `low`. The level and the auto-send
+threshold are different things on purpose: the level describes how strong the evidence is, the threshold is
+policy. The default `auto_send_min_confidence` is 0.70, which lets a well-evidenced draft from an L3-only
+deployment (measured 0.74) be sent without a human; set it to 0.75 or higher when only `high` drafts may go out.
 
 Confidence and blockers are deliberately separate axes: blockers are binary policy (allowlist, length, no key) and
 a policy violation is not a matter of degree. Auto-send requires both, and when every blocker passes but the score
@@ -606,7 +609,7 @@ present; the 10 error codes agree three ways; the ticket sample has required fie
 the code corpus parses with the expected Chart/CRD/schema properties. Fixtures rot too: a path rename would
 otherwise make an assertion silently vacuous while CI stays green.
 
-`python -m unittest discover -s tests` gives `Ran 293 tests ... OK (skipped=2)` in about 21 seconds, fully
+`python -m unittest discover -s tests` gives `Ran 294 tests ... OK (skipped=2)` in about 21 seconds, fully
 offline; `tests/fake_gateway.py` and `tests/fake_jira.py` are real HTTP servers, so the LLM, embedding, rerank and
 Jira clients are exercised over the wire. Coverage by module: ingest gates (`test_ingest.py`), secrets layering
 (`test_secrets.py`), recall and vector degradation (`test_retrieval.py`, `test_vector_recall.py`), embeddings
@@ -665,7 +668,7 @@ scripts/             build_index, build_vectors, ask, serve, jira, smoke_deepsee
 web/index.html       single-file UI (no build, no CDN)
 config/              settings.example.yaml, secrets.example.yaml
 testdata/            corpus, adversarial, scenarios, golden, tools/check_fixtures.py
-tests/               293 offline tests plus fake LLM gateway and fake Jira
+tests/               294 offline tests plus fake LLM gateway and fake Jira
 docs/                design documents (Chinese, by design)
 docs/en/README.md    this document
 docs/pitch/          English sales pitch

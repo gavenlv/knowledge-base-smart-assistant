@@ -153,9 +153,9 @@ class TicketTriagerTest(unittest.TestCase):
         index = SearchIndex(chunks if chunks is not None else CHUNKS, AS_OF)
         pipeline = RerankPipeline(L3Reranker(as_of=AS_OF))
         searcher = SearchService(index, pipeline, RetrievalSettings(top_k=3))
-        # 0.7 rather than the 0.75 default: this stub's L3-only draft scores 0.74, and the point of the
-        # tests below is the gate logic, not the calibration (which test_jira_confidence pins)
-        jira_settings = settings or JiraSettings(projects=("SUP",), auto_send=True, auto_send_min_confidence=0.7)
+        # Confidence gate left at its 0.70 default: this stub's L3-only draft scores 0.74, i.e. exactly
+        # the "solid but heuristic-only" case that is allowed to auto-send by default
+        jira_settings = settings or JiraSettings(projects=("SUP",), auto_send=True)
         return TicketTriager(searcher, answerer, jira_settings, RetrievalSettings(top_k=3))
 
     def test_draft_with_evidence_can_auto_send(self) -> None:
@@ -181,9 +181,17 @@ class TicketTriagerTest(unittest.TestCase):
         )
         self.assertEqual(draft.confidence, round(draft.confidence, 3))
 
-    def test_default_threshold_keeps_a_merely_good_draft_in_human_review(self) -> None:
-        """0.74 < 0.75: a draft that is good but not strong is exactly what auto-send must refuse."""
-        settings = JiraSettings(projects=("SUP",), auto_send=True)
+    def test_default_threshold_lets_a_solid_draft_through(self) -> None:
+        """0.74 >= 0.70: an L3-only deployment must still be able to auto-send a well-evidenced draft."""
+        draft = self.triager(answerer=StubAnswerer()).draft(issue())
+
+        self.assertTrue(draft.auto_send)
+        self.assertGreaterEqual(draft.confidence, 0.70)
+        self.assertFalse([item for item in draft.blockers if item.startswith("low_confidence:")])
+
+    def test_raised_threshold_keeps_the_same_draft_in_human_review(self) -> None:
+        """The same 0.74 draft is refused once the operator asks for high-confidence only."""
+        settings = JiraSettings(projects=("SUP",), auto_send=True, auto_send_min_confidence=0.75)
         draft = self.triager(answerer=StubAnswerer(), settings=settings).draft(issue())
 
         self.assertFalse(draft.auto_send)
