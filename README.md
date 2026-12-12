@@ -69,8 +69,9 @@ python scripts/jira.py on              # 重新打开
 |---|---|
 | 默认行为 | `jira.enabled=false` 且 `jira.auto_send=false`：**工单系统默认关闭**；打开后也只生成草稿，不会对外发言 |
 | 运行期开关 | 界面开关 / `POST /v1/jira/enable`（`{"enabled": true\|false}`）/ `scripts/jira.py on\|off`；关闭时读、同步、确认、忽略全部返回 503 `jira_disabled` |
-| 自动回复 | 需同时满足 ① 配置 `auto_send=true` ② 请求带 `auto_send`（界面永不传）③ 项目在白名单 ④ 草稿无 blocker，缺一即留人工确认 |
+| 自动回复 | 需同时满足 ① 配置 `auto_send=true` ② 请求带 `auto_send`（界面永不传）③ 项目在白名单 ④ 草稿无 blocker ⑤ 置信度 ≥ `auto_send_min_confidence`，缺一即留人工确认 |
 | 质量门禁 | 无证据、未配置模型、模型拒答、无引用、引用不足、主要依据是废弃文档、超长都会进 `blockers` |
+| 置信度 | 每份草稿都带 `confidence`（0~1）、`confidence_level`（high/medium/low）、`confidence_factors`（逐项得分）与 `confidence_notes`（为什么低）；界面显示徽章与原因，CLI 打印分项 |
 | 人工确认 | 必须 `{"confirm": true}`，只对 `status=draft` 生效（重复确认 409） |
 | 失败语义 | 评论写入失败时草稿保持 `draft` 并可重试，不会「标了已发其实没发」 |
 | 凭据 | `config/secrets.yaml` 的 `jira.api_token`（Cloud：email + API Token；Server/DC：Bearer PAT） |
@@ -86,10 +87,25 @@ jira:
   api_version: 2               # 用 3 时评论自动转 ADF
   projects: [SUP]              # 白名单为空时永不自动发送
   auto_send: false             # 先只出草稿；策略稳定后再考虑打开
+  auto_send_min_confidence: 0.75   # 与 blocker 是两把锁：置信度不够也不自动发
 ```
 
 - 队列落 `data/jira/drafts.jsonl`、事件落 `data/jira/events.jsonl`（均已 gitignore）。文件队列按**单写入者**设计：多实例部署需要共享卷，或把队列迁到 PG。
 - 门禁与写操作约束见 [docs/07 §10](docs/07-security.md)，流程见 [docs/02 §4.4](docs/02-architecture.md)，排障见 [docs/08 §4.2](docs/08-operations-and-eval.md)。
+
+### 草稿置信度
+
+「能不能直接发」不能只看有没有引用，所以每份草稿都会算一个 0~1 的置信度（[confidence.py](support_assistant/jira/confidence.py)）。刻意不用「让模型给自己打分」：模型对自身输出的评分系统性偏高，且无法核对引用是否真的支撑结论。这里只用系统已经握有的事实：
+
+| 因子 | 权重 | 它回答的问题 |
+|---|---|---|
+| evidence | 0.30 | 有几份**不同**的、未废弃的来源（同一篇的三个片段算一份） |
+| directness | 0.20 | 答案不是拒答、不是无引用 |
+| retrieval | 0.20 | 重排用的是真读候选的 L1/L2（1.00/0.85），还是启发式 L3（0.60） |
+| ranking | 0.15 | 首位候选的分数是否明确 |
+| freshness | 0.15 | 是否主要依据废弃文档 |
+
+两条**后置封顶**保证分数不虚高：没有配置模型（只给参考资料）最高 0.35；模型拒答最高 0.20。等级：≥0.75 high、≥0.50 medium、其余 low。自动发送要求 `置信度 ≥ auto_send_min_confidence`（默认 0.75）**且** 无 blocker——两者是两把锁，任一不满足都留人工确认，并在 `blockers` 里留下 `low_confidence:0.74` 这样的具体原因。
 
 ## 会话记忆（`/v1/chat`）
 

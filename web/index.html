@@ -685,6 +685,13 @@
     head.appendChild(badge(DRAFT_STATUS[draft.status] || draft.status,
       draft.status === "sent" ? "ok" : (draft.status === "draft" ? "tier" : "muted")));
     if (draft.auto_send) head.appendChild(badge("Meets auto-send criteria", "ok"));
+    // Confidence is shown next to the status, not hidden in a tooltip: it is the number that decides
+    // whether a reviewer can send as-is, and "low" must be visible without a click
+    if (draft.confidence_level) {
+      const level = draft.confidence_level;
+      head.appendChild(badge("Confidence " + Math.round((draft.confidence || 0) * 100) + "% (" + level + ")",
+        level === "high" ? "ok" : (level === "medium" ? "tier" : "warn")));
+    }
     li.appendChild(head);
 
     const meta = document.createElement("div");
@@ -697,6 +704,13 @@
       blockers.className = "blockers";
       blockers.textContent = "Needs human review: " + draft.blockers.join(", ");
       li.appendChild(blockers);
+    }
+    // The score is useless without the reason: a reviewer needs to know which property was weak
+    if (draft.confidence_notes && draft.confidence_notes.length) {
+      const notes = document.createElement("div");
+      notes.className = "res-path";
+      notes.textContent = "Why: " + draft.confidence_notes.join("; ");
+      li.appendChild(notes);
     }
 
     const details = document.createElement("details");

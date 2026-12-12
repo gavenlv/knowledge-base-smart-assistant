@@ -153,7 +153,9 @@ class TicketTriagerTest(unittest.TestCase):
         index = SearchIndex(chunks if chunks is not None else CHUNKS, AS_OF)
         pipeline = RerankPipeline(L3Reranker(as_of=AS_OF))
         searcher = SearchService(index, pipeline, RetrievalSettings(top_k=3))
-        jira_settings = settings or JiraSettings(projects=("SUP",), auto_send=True)
+        # 0.7 rather than the 0.75 default: this stub's L3-only draft scores 0.74, and the point of the
+        # tests below is the gate logic, not the calibration (which test_jira_confidence pins)
+        jira_settings = settings or JiraSettings(projects=("SUP",), auto_send=True, auto_send_min_confidence=0.7)
         return TicketTriager(searcher, answerer, jira_settings, RetrievalSettings(top_k=3))
 
     def test_draft_with_evidence_can_auto_send(self) -> None:
@@ -165,6 +167,37 @@ class TicketTriagerTest(unittest.TestCase):
         self.assertTrue(draft.citations)
         self.assertIn("References:", draft.body)
         self.assertIn("https://docs.internal.example/corpus/docs/ops/probe.mdx", draft.body)
+
+    def test_draft_reports_confidence_and_its_factors(self) -> None:
+        draft = self.triager(answerer=StubAnswerer()).draft(issue())
+
+        self.assertGreaterEqual(draft.confidence, 0.0)
+        self.assertLessEqual(draft.confidence, 1.0)
+        self.assertEqual(draft.confidence_level, "medium", "an L3-only draft must not claim high confidence")
+        self.assertEqual(
+            set(draft.confidence_factors),
+            {"evidence", "directness", "retrieval", "ranking", "freshness"},
+            "the breakdown is part of the contract: a reviewer must see why the number is what it is",
+        )
+        self.assertEqual(draft.confidence, round(draft.confidence, 3))
+
+    def test_default_threshold_keeps_a_merely_good_draft_in_human_review(self) -> None:
+        """0.74 < 0.75: a draft that is good but not strong is exactly what auto-send must refuse."""
+        settings = JiraSettings(projects=("SUP",), auto_send=True)
+        draft = self.triager(answerer=StubAnswerer(), settings=settings).draft(issue())
+
+        self.assertFalse(draft.auto_send)
+        self.assertEqual(draft.confidence_level, "medium")
+        self.assertTrue(any(item.startswith("low_confidence:") for item in draft.blockers), draft.blockers)
+
+    def test_confidence_survives_the_queue_roundtrip(self) -> None:
+        draft = self.triager(answerer=StubAnswerer()).draft(issue())
+        restored = Draft.from_dict(draft.to_dict())
+
+        self.assertEqual(restored.confidence, draft.confidence)
+        self.assertEqual(restored.confidence_level, draft.confidence_level)
+        self.assertEqual(restored.confidence_factors, draft.confidence_factors)
+        self.assertEqual(restored.confidence_notes, draft.confidence_notes)
 
     def test_without_llm_only_candidates_and_no_auto_send(self) -> None:
         draft = self.triager(answerer=None).draft(issue())

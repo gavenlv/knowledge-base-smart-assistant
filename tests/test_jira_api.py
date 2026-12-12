@@ -97,6 +97,10 @@ class _JiraHarness:
             queue_path=cls.queue_path,
             state_path=Path(cls.tmp.name) / "state.json",
             min_citations=1,
+            # These tests exercise the send path, so the confidence gate is set permissively here; the
+            # gate itself (including the 0.75 default) is covered by test_jira_confidence and
+            # test_jira_triage
+            auto_send_min_confidence=0.6,
         )
         cls.settings = replace(
             Settings(),

@@ -25,6 +25,7 @@ from ..rerank.types import RankedCandidate
 from ..retrieval import SearchService
 from ..settings import JiraSettings, RetrievalSettings
 from .client import JiraIssue
+from .confidence import score_confidence
 
 AUTO_HEADER = "> This reply was generated automatically by the support assistant based on knowledge base material. If it does not match the actual situation, please reply directly with a correction."
 MANUAL_HEADER = "> This reply was drafted by the support assistant and published after confirmation by support staff."
@@ -78,6 +79,12 @@ class Draft:
     citations: tuple[dict[str, Any], ...] = ()
     tier: str = ""
     vector_state: str = ""
+    # How safe it is to send this draft as-is, and why (0..1 plus a per-factor breakdown). Kept next
+    # to the body so a reviewer reads the number and the reason together, not in two places.
+    confidence: float = 0.0
+    confidence_level: str = ""
+    confidence_factors: dict[str, float] = field(default_factory=dict)
+    confidence_notes: tuple[str, ...] = ()
     tenant_id: str = ""
     created_at: str = ""
     sent_at: str = ""
@@ -109,6 +116,10 @@ class Draft:
             "citations": list(self.citations),
             "tier": self.tier,
             "vector_state": self.vector_state,
+            "confidence": self.confidence,
+            "confidence_level": self.confidence_level,
+            "confidence_factors": dict(self.confidence_factors),
+            "confidence_notes": list(self.confidence_notes),
             "tenant_id": self.tenant_id,
             "created_at": self.created_at,
             "sent_at": self.sent_at,
@@ -131,6 +142,10 @@ class Draft:
             citations=tuple(dict(item) for item in (payload.get("citations") or ())),
             tier=str(payload.get("tier") or ""),
             vector_state=str(payload.get("vector_state") or ""),
+            confidence=float(payload.get("confidence") or 0.0),
+            confidence_level=str(payload.get("confidence_level") or ""),
+            confidence_factors={str(k): float(v) for k, v in (payload.get("confidence_factors") or {}).items()},
+            confidence_notes=tuple(str(item) for item in (payload.get("confidence_notes") or ())),
             tenant_id=str(payload.get("tenant_id") or ""),
             created_at=str(payload.get("created_at") or ""),
             sent_at=str(payload.get("sent_at") or ""),
@@ -159,7 +174,19 @@ class TicketTriager:
         citations = self._citations(answer, ranked)
         body = self._compose(answer, citations)
         blockers = self._blockers(issue, ranked, answer, citations, body, answer.text if answer else "")
-        auto_send = bool(self.settings.auto_send and not blockers)
+        confidence = score_confidence(
+            citations=citations,
+            ranked=ranked,
+            answer=answer,
+            has_answerer=self.answerer is not None,
+            tier=outcome.tier,
+        )
+        # Confidence is a separate, graded axis from the binary policy gates: a draft must pass both
+        # to be sent without a human. When everything else is fine, say *why* the number blocked it.
+        confident_enough = confidence.score >= self.settings.auto_send_min_confidence
+        if self.settings.auto_send and not blockers and not confident_enough:
+            blockers.append(f"low_confidence:{confidence.score:.2f}")
+        auto_send = bool(self.settings.auto_send and not blockers and confident_enough)
 
         return Draft(
             id=uuid.uuid4().hex,
@@ -173,6 +200,10 @@ class TicketTriager:
             citations=tuple(citation.to_dict() for citation in citations),
             tier=outcome.tier,
             vector_state=str(vector_info.get("state") or ""),
+            confidence=confidence.score,
+            confidence_level=confidence.level,
+            confidence_factors=dict(confidence.factors),
+            confidence_notes=confidence.notes,
             tenant_id=tenant_id or self.settings.tenant_id,
             created_at=_now(),
         )

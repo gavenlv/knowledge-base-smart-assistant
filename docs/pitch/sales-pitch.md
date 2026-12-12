@@ -1,4 +1,4 @@
-# A platform support assistant that can prove its answers
+﻿# A platform support assistant that can prove its answers
 
 For internal stakeholders and prospective customers of `knowledge-base-smart-assistant`.
 
@@ -8,7 +8,7 @@ Labels: **FACT** is verifiable in this repository by reading code or running a c
 
 **One-line pitch:** a support assistant for a multi-tenant PaaS that answers only from platform documentation, validates every citation in code, refuses when evidence is missing, and drafts Jira replies a human must confirm before posting.
 
-**Executive summary.** Support engineers re-derive answers that already exist in documentation, charts, CRDs and error tables, then retype them into tickets. This product puts that material behind a hybrid retrieval index and a pipeline where trust is enforced by code rather than prompt wording: every conclusion carries a numbered citation checked against the material actually supplied, out-of-range citations are stripped, and insufficient evidence produces an explicit refusal. The same pipeline reads open Jira tickets, drafts replies behind a quality gate, and waits for explicit confirmation; a runtime switch disables the integration instantly. The repository ships 278 offline tests, a fixture self-check, a 45-item golden set and an evaluation path needing no model credentials.
+**Executive summary.** Support engineers re-derive answers that already exist in documentation, charts, CRDs and error tables, then retype them into tickets. This product puts that material behind a hybrid retrieval index and a pipeline where trust is enforced by code rather than prompt wording: every conclusion carries a numbered citation checked against the material actually supplied, out-of-range citations are stripped, and insufficient evidence produces an explicit refusal. The same pipeline reads open Jira tickets, drafts replies behind a quality gate, and waits for explicit confirmation; a runtime switch disables the integration instantly. The repository ships 293 offline tests, a fixture self-check, a 45-item golden set and an evaluation path needing no model credentials.
 
 ## 2. The problem
 
@@ -45,7 +45,7 @@ Asking a model to "never invent and always cite" is a request, not a guarantee. 
 |---|---|---|
 | Ask | An answer with numbered citations, or an explicit refusal | "Ask with citations" tab, `POST /v1/ask` |
 | Search | Ranked passages with scores and deprecation badges, no model needed | "Search only" tab, `POST /v1/search` |
-| Ticket triage | Draft replies with blockers listed, posted only after confirmation | "Tickets (Jira)" tab, `python scripts/jira.py` |
+| Ticket triage | Draft replies with a 0-1 confidence score, per-factor breakdown and blockers listed; posted only after confirmation | "Tickets (Jira)" tab, `python scripts/jira.py` |
 
 **How it works in one screen.**
 
@@ -66,8 +66,9 @@ Asking a model to "never invent and always cite" is a request, not a guarantee. 
 | Version awareness | Six ingest signals, ranking penalty, API filters, badges | Blind | Whatever the page says | Engineer dependent |
 | Injection resistance | Ingest quarantine, no tool permissions, output validation | Usually none | Not applicable | Not applicable |
 | Human gate on writes | Auto-send off, `{"confirm": true}` required, 409 on repeat | Posts directly | Not applicable | The human is the gate |
+| Answer confidence | Every draft carries a 0-1 score with a five-factor breakdown and a plain-language reason; auto-send needs both a clean gate and a score above the threshold | None, or a self-rating the model produces about itself | None | Confidence is unrecorded |
 | Auditability | Query, tenant, tier, vector state, timings, candidates, returned ids, feedback tags | Request logs at best | Search analytics | None |
-| Offline testability | 278 tests against fake gateways, no credentials | Needs live calls | Metric-free | Not testable |
+| Offline testability | 293 tests against fake gateways, no credentials | Needs live calls | Metric-free | Not testable |
 | Footprint | Stdlib HTTP server, single-file UI, JSON storage, optional PostgreSQL; only mandatory third-party import is PyYAML | Framework, vector database, orchestration library | Existing stack | Existing stack |
 
 Every extra runtime component is a vulnerability surface and an upgrade obligation; this runs as one process with one config file.
@@ -77,7 +78,7 @@ Every extra runtime component is a vulnerability surface and an upgrade obligati
 **Test suite (executed).** `python -m unittest discover -s tests` reports:
 
 ```
-Ran 278 tests in 13.903s
+Ran 293 tests in 13.903s
 OK (skipped=2)
 ```
 
@@ -117,7 +118,7 @@ Prerequisite: Python 3.12 and `pip install pyyaml`. No key, no Jira account and 
 python -m unittest discover -s tests
 ```
 
-*Notice:* 278 tests, two environment skips, no credentials: "runs offline" is demonstrated, not described.
+*Notice:* 293 tests, two environment skips, no credentials: "runs offline" is demonstrated, not described.
 
 **Step 2 - build the index.**
 

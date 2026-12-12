@@ -1,4 +1,4 @@
-# knowledge-base-smart-assistant
+﻿# knowledge-base-smart-assistant
 
 A support assistant for a multi-tenant PaaS platform. It ingests the platform's own documentation, code and
 configuration, builds a hybrid retrieval index, reranks in three degradable tiers, and answers tenant questions
@@ -46,7 +46,7 @@ python scripts/jira.py list [--status draft] [--json]
 python scripts/jira.py show <draft_id>
 python scripts/jira.py confirm <draft_id>      # the only command that writes to Jira
 python scripts/jira.py reject <draft_id> --reason "handled manually"
-python -m unittest discover -s tests -v        # observed: Ran 278 tests, OK (skipped=2), ~20 s
+python -m unittest discover -s tests -v        # observed: Ran 293 tests, OK (skipped=2), ~21 s
 python testdata/tools/check_fixtures.py        # exit 0 = fixtures healthy; -v prints fidelity estimates
 ```
 
@@ -319,7 +319,7 @@ body. `X-Request-Id` is echoed if it matches `[A-Za-z0-9._-]{1,64}`, else genera
 | `GET /v1/documents?limit=&offset=` | Document catalog (`limit` 1..200) | `{documents, count, offset}` |
 | `POST /v1/feedback` | Rating, reason tag, comment, chunk ids | `{ok, request_id}` |
 | `POST /v1/jira/sync` | Fetch tickets, generate drafts | `{jql, scanned, created, skipped, sent, failed, draft_ids}` |
-| `GET /v1/jira/drafts?status=&limit=` | Draft list | `{drafts, count}` |
+| `GET /v1/jira/drafts?status=&limit=` | Draft list; each draft carries `confidence`, `confidence_level`, `confidence_factors`, `confidence_notes` | `{drafts, count}` |
 | `POST /v1/jira/drafts/{32-hex}/confirm` | Post the comment, requires `{"confirm": true}` | `{draft}` |
 | `POST /v1/jira/drafts/{32-hex}/reject` | Ignore without replying | `{draft}` |
 | `POST /v1/jira/enable` | Runtime switch, `{"enabled": bool}` | `{jira}` |
@@ -395,7 +395,7 @@ against the project root.
 | `ingest` | `root` (`testdata`), `docs_root`, `adversarial_root`, `index_path`, `max_chunk_chars` (1200), `min_chunk_chars` (80) | - |
 | `answer` | `max_context_chars` (6000), `max_tokens` (900), `temperature` (0.2), `min_candidates` (1), `max_chunks_per_doc` (3), `dedup_threshold` (0.9), `history_turns` (4) | - |
 | `chat` | `enabled` (true), `root` (`data/chat`), `history_turns` (4), `max_turns` (50), `rewrite` (true), `max_rewrite_chars` (300), `timeout_s` (8) | `SA_CHAT_ENABLED` |
-| `jira` | `enabled` (false), `base_url`, `auth` (`basic`), `email`, `api_version` (2), `jql`, `projects` (`[]`), `max_results` (10), `auto_send` (false), `min_citations` (1), `max_draft_chars` (4000), `require_no_deprecated` (true), `mark_label`, `tenant_id`, `timeout_s` (15), `queue_path`, `state_path` | `JIRA_ENABLED`, `JIRA_BASE_URL`, `JIRA_AUTH`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_API_VERSION`, `JIRA_JQL`, `JIRA_PROJECTS`, `JIRA_AUTO_SEND` |
+| `jira` | `enabled` (false), `base_url`, `auth` (`basic`), `email`, `api_version` (2), `jql`, `projects` (`[]`), `max_results` (10), `auto_send` (false), `auto_send_min_confidence` (0.75), `min_citations` (1), `max_draft_chars` (4000), `require_no_deprecated` (true), `mark_label`, `tenant_id`, `timeout_s` (15), `queue_path`, `state_path` | `JIRA_ENABLED`, `JIRA_BASE_URL`, `JIRA_AUTH`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_API_VERSION`, `JIRA_JQL`, `JIRA_PROJECTS`, `JIRA_AUTO_SEND` |
 
 The committed example sets `rerank.l2.timeout_s: 20` for local debugging; the code default, and the production
 value, is `3.0`, because widening it reintroduces the latency spikes the degradation path exists to prevent.
@@ -484,7 +484,8 @@ sync    JQL: request jql > jira.jql > derived from projects
         skip status-category "done"; skip tickets with a blocking draft (draft|sent|rejected)
 triage  query = summary + first 800 chars of description; search_with_meta; Answerer.answer if available
 draft   answer text + up to 5 deduplicated references; truncation drops references first
-gate    compute blockers; auto_send = jira.auto_send and no blockers
+gate    compute blockers; score confidence; auto_send = jira.auto_send and no blockers
+        and confidence >= jira.auto_send_min_confidence
 queue   append to drafts.jsonl, emit jira.sync
 confirm require status=draft (else 409), add_comment (ADF when api_version >= 3), optional label, -> sent
 reject  status -> rejected, reason stored in error
@@ -497,14 +498,44 @@ deprecated while `require_no_deprecated`); `no_project_allowlist` / `project_not
 "master switch on means reply to everything"); `too_long` (over `max_draft_chars`, usually restating documents
 instead of answering).
 
+### Draft confidence
+
+A reviewer's real question is not "did we find something" but "can I send this as it stands". Every draft
+therefore carries `confidence` (0..1), `confidence_level` (`high`/`medium`/`low`), `confidence_factors` (the
+per-factor values) and `confidence_notes` (why it is not higher). All four are part of the drafts payload, so the
+UI badge, the CLI line and any external consumer read the same number.
+
+The score is computed by `jira/confidence.py` from artefacts the system already holds, never by asking the model
+to rate itself: self-reported confidence is systematically high and tells you nothing about whether the citations
+actually support the text. It is a pure function, so two runs on the same evidence give the same number and a
+regression is a failing test.
+
+| Factor | Weight | What it answers |
+|---|---|---|
+| `evidence` | 0.30 | How many **distinct**, non-deprecated sources back the answer (three chunks from one document count as one) |
+| `directness` | 0.20 | The answer is neither a refusal nor uncited |
+| `retrieval` | 0.20 | Whether the ranking came from a tier that read the candidates (L1 1.00, L2 0.85) or from the heuristic L3 (0.60) |
+| `ranking` | 0.15 | Whether the top candidate's score is decisive |
+| `freshness` | 0.15 | Whether the reply leans on deprecated documents (top result deprecated caps this at 0.25) |
+
+Two post-caps keep the number from inflating: a draft built without a model is capped at 0.35 (it is a list of
+pointers, not a conclusion) and a refused answer at 0.20 (an explicit "I do not know" must never look merely
+uncertain). Levels: `high` at >= 0.75, `medium` at >= 0.50, otherwise `low`.
+
+Confidence and blockers are deliberately separate axes: blockers are binary policy (allowlist, length, no key) and
+a policy violation is not a matter of degree. Auto-send requires both, and when every blocker passes but the score
+does not, `low_confidence:0.74` is appended to `blockers` so the reason is visible in the UI and the CLI instead of
+being inferred by the operator.
+
 Runtime switch: `jira.enabled` is only the startup value; the effective state persists in `data/jira/state.json`
 and changes via the UI toggle, `POST /v1/jira/enable` or `scripts/jira.py on|off`. When off, sync, drafts, confirm
 and reject all return 503 `jira_disabled` - nothing read, nothing written - yet the switch does not replace the
 auto-send gates. If the state file cannot be written, the in-memory state applies for this process and
 `jira.state_write_failed` is recorded; it reverts on restart, logged rather than lost.
 
-Auto-send needs four conditions at once: `jira.auto_send=true`, `auto_send` in the sync request (the UI never
-sends it), the project in `jira.projects`, and empty `blockers`. A failed comment raises `JiraError` and the draft
+Auto-send needs five conditions at once: `jira.auto_send=true`, `auto_send` in the sync request (the UI never
+sends it), the project in `jira.projects`, empty `blockers`, and `confidence >= jira.auto_send_min_confidence`.
+A failed comment raises `JiraError` and the draft
 stays `draft` with `error`; a failed label is recorded but does not fail the send, since the comment exists.
 `DraftQueue.find_blocking` treats `draft`, `sent` and `rejected` as blocking, so one ticket cannot accumulate a
 draft per sync, and re-drafting after rejection requires removing the record. The queue is single-writer with an
@@ -575,7 +606,7 @@ present; the 10 error codes agree three ways; the ticket sample has required fie
 the code corpus parses with the expected Chart/CRD/schema properties. Fixtures rot too: a path rename would
 otherwise make an assertion silently vacuous while CI stays green.
 
-`python -m unittest discover -s tests` gives `Ran 278 tests ... OK (skipped=2)` in about 14 seconds, fully
+`python -m unittest discover -s tests` gives `Ran 293 tests ... OK (skipped=2)` in about 21 seconds, fully
 offline; `tests/fake_gateway.py` and `tests/fake_jira.py` are real HTTP servers, so the LLM, embedding, rerank and
 Jira clients are exercised over the wire. Coverage by module: ingest gates (`test_ingest.py`), secrets layering
 (`test_secrets.py`), recall and vector degradation (`test_retrieval.py`, `test_vector_recall.py`), embeddings
@@ -628,13 +659,13 @@ support_assistant/   api.py  answer.py  ingest.py  retrieval.py  embeddings.py
   llm/               chat client, model and endpoint config
   rerank/            capability, l1, l2, l3, pipeline, factory, types
   store/             Store protocol, json_store, pg_store, schema.sql
-  jira/              client, triage, queue, service
+  jira/              client, triage, confidence, queue, service
   conversation/      store (transcripts), context (follow-up resolution)
 scripts/             build_index, build_vectors, ask, serve, jira, smoke_deepseek
 web/index.html       single-file UI (no build, no CDN)
 config/              settings.example.yaml, secrets.example.yaml
 testdata/            corpus, adversarial, scenarios, golden, tools/check_fixtures.py
-tests/               278 offline tests plus fake LLM gateway and fake Jira
+tests/               293 offline tests plus fake LLM gateway and fake Jira
 docs/                design documents (Chinese, by design)
 docs/en/README.md    this document
 docs/pitch/          English sales pitch

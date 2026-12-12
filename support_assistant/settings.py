@@ -294,6 +294,9 @@ class JiraSettings:
     max_results: int = 10
     # Master switch for automatic replies. Even when true it only applies to projects in the allowlist
     auto_send: bool = False
+    # Minimum confidence (0..1, see jira/confidence.py) before a draft may be sent without a human.
+    # Separate from the boolean gates: a draft must satisfy both
+    auto_send_min_confidence: float = 0.75
     # Minimum requirements before an automatic send: citation count, body length cap, and whether the
     # draft may lean primarily on deprecated documents
     min_citations: int = 1
@@ -566,6 +569,7 @@ class Settings:
                 projects=jira_projects,
                 max_results=int(jira.get("max_results", 10)),
                 auto_send=_env_bool("JIRA_AUTO_SEND", bool(jira.get("auto_send", False))),
+                auto_send_min_confidence=float(jira.get("auto_send_min_confidence", 0.75)),
                 min_citations=int(jira.get("min_citations", 1)),
                 max_draft_chars=int(jira.get("max_draft_chars", 4000)),
                 require_no_deprecated=bool(jira.get("require_no_deprecated", True)),

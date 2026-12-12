@@ -90,6 +90,11 @@ def _print_draft(draft: Draft, body: bool = False) -> None:
     if draft.issue_url:
         print(f"    ticket: {draft.issue_url}")
     print(f"    project: {draft.project or '-'}   citations: {len(draft.citations)}   created: {draft.created_at}")
+    if draft.confidence_level:
+        factors = ", ".join(f"{name}={value:.2f}" for name, value in (draft.confidence_factors or {}).items())
+        print(f"    confidence: {draft.confidence:.2f} ({draft.confidence_level})   {factors}")
+        for note in draft.confidence_notes or ():
+            print(f"      - {note}")
     if draft.auto_send:
         print("    meets auto-send conditions: yes")
     if draft.blockers:

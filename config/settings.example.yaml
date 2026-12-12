@@ -118,6 +118,9 @@ jira:
   max_results: 10           # 单次同步最多处理多少张工单
   # 自动回复总开关。即使为 true，也只对 projects 白名单项目生效；默认 false 只生成草稿
   auto_send: false
+  # 自动发送所需的最低置信度（0~1，算法见 support_assistant/jira/confidence.py）。
+  # 与上面那些二值闸门是两把锁：必须同时满足才会自动发送
+  auto_send_min_confidence: 0.75
   min_citations: 1          # 自动发送前要求的最少引用数
   max_draft_chars: 4000     # 草稿正文上限，超出截断参考资料列表
   require_no_deprecated: true   # 主要依据是废弃文档时禁止自动发送
