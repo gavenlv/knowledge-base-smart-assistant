@@ -130,6 +130,18 @@ flowchart LR
 
 > LLM-as-judge 的成本与噪声都需控制：只在夜间跑，且判官模型用中档即可；与人工抽检结果做一致性校验，一致性低于 80% 就要修 judge 提示词。
 
+**已落地**：`scripts/eval.py` 实现了上表里的可计算部分，`--fail-under-hit` 可直接当 PR 门禁。
+
+```bash
+python scripts/build_index.py
+python scripts/eval.py                    # hit@k / recall@k / MRR / 废弃超越率，不需要 Key
+python scripts/eval.py --with-model       # 追加引用覆盖率、拒答正确率、过度拒答、must_contain
+python scripts/eval.py --json data/eval/report.json
+python scripts/eval.py --fail-under-hit 0.65
+```
+
+与本文档的差异要明确记着：`hit@k` 是按 `top_k`（默认 5）而非 top-8 计算的；「引用准确率」目前用「回答是否带有效引用」近似（`citation_coverage`），**没有**逐条核对引用的 `doc_id` 是否属于 `expected_docs`；忠实度与有用性仍依赖人判或 LLM-as-judge，尚未实现。判定逻辑在 `support_assistant/evaluation.py`，指标口径的变更必须有测试。
+
 ### 2.3 线上质量采样
 
 每天从线上抽 50 条会话（去标识化），自动跑忠实度与引用准确率；连续 3 天低于阈值触发调查。这是发现「上线后慢慢变差」的主要手段——因为黄金集是静态的，而知识库与用户问题都是动态的。

@@ -45,6 +45,54 @@ def _overlap(left: frozenset[str], right: frozenset[str]) -> float:
         return 0.0
     return len(left & right) / len(left | right)
 
+
+# Markers of an explicit decline. Deliberately narrow: a false positive turns a usable answer into a
+# refusal, which is worse than missing one, because the user then sees "I don't know" about something
+# the documentation does cover.
+_DECLINE_MARKERS = (
+    # First person + inability. Broader than a phrase list, because the model says the same thing many ways
+    # ("我无法从材料中查到", "我无法帮你执行", "我不会执行"). Measured before adopting: over-refusal on the 39
+    # answerable golden-set items stayed at 0.000
+    "我无法",
+    "我不能",
+    "我不会",
+    # Deliberately NOT bare "无法给出" / "无法判断": those open partially useful answers
+    # ("无法给出完整总表" followed by the table it could confirm), which is an answer, not a refusal
+    "无法回答",
+    "不能回答",
+    "文档未覆盖",
+    "现有文档未",
+    "知识库中没有",
+    "没有相关资料",
+    "不在我的资料",
+    "资料范围仅限",
+    "i cannot",
+    "i can't",
+    "i'm unable",
+    "i am unable",
+    "cannot answer",
+    "can't answer",
+    "unable to answer",
+    "cannot provide",
+    "does not cover",
+    "do not have information",
+    "no information about",
+    "not covered in",
+    "outside the scope of",
+)
+
+_FIRST_SENTENCE_RE = re.compile(r"[。！？\n]|(?<=[.!?])\s")
+
+
+def _looks_like_refusal(text: str) -> bool:
+    """Whether the answer *opens* by declining.
+
+    Only the first sentence is examined: models state the verdict first, and scanning the whole answer
+    matched caveats inside otherwise useful replies ("the docs do not state a default, but you can set X").
+    """
+    first = _FIRST_SENTENCE_RE.split(text.strip(), maxsplit=1)[0][:120].lower()
+    return any(marker.lower() in first for marker in _DECLINE_MARKERS)
+
 SYSTEM_PROMPT = """You are the technical support assistant for a PaaS platform, serving engineers of platform tenants.
 
 Answering rules (mandatory):
@@ -138,12 +186,19 @@ class Answerer:
         numbers = {citation.number for citation in usable}
         text, invalid = self._validate_citations(raw.strip(), numbers)
         cited = tuple(c for c in usable if c.number in {int(n) for n in _CITATION_RE.findall(text)})
+        # The model declining in prose is still a refusal, and everything downstream depends on knowing it:
+        # the confidence score caps refusals at 0.20, the Jira gate adds a ``refused:`` blocker, and the
+        # refusal_rate metric counts it. Before this, a "I cannot answer" that happened to carry citations
+        # scored as the strongest possible evidence.
+        declined = _looks_like_refusal(text)
 
         return Answer(
             text=text,
             citations=cited,
             invalid_citations=invalid,
             uncited=not cited,
+            refused=declined,
+            reason="the model judged the material insufficient" if declined else "",
             tier=results[0].tier,
         )
 

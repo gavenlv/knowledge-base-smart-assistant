@@ -11,9 +11,14 @@
 - 回归测试数据：[testdata/README.md](testdata/README.md)
 
 ```bash
-python -m unittest discover -s tests -v  # 代码测试（294 个，含真 HTTP 假网关/假 Jira，全部离线；2 个按环境跳过）
+python -m unittest discover -s tests -v  # 代码测试（315 个，含真 HTTP 假网关/假 Jira，全部离线；2 个按环境跳过）
 python testdata/tools/check_fixtures.py  # 测试数据自洽校验，退出码 0 为健康
+python scripts/build_index.py            # 建索引（不需要 Key）
+python scripts/eval.py                   # 黄金集评测：hit@k / recall / MRR，不需要 Key
+python scripts/eval.py --with-model      # 追加引用覆盖率、拒答正确率、must_contain（需要 Key）
 ```
+
+评测的基线数字与已知限制见 [docs/11-backlog.md](docs/11-backlog.md)；`--fail-under-hit 0.65` 可直接当 CI 门禁。
 
 已实现（[support_assistant/](support_assistant/)）：
 

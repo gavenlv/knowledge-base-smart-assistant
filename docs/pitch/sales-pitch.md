@@ -8,7 +8,7 @@ Labels: **FACT** is verifiable in this repository by reading code or running a c
 
 **One-line pitch:** a support assistant for a multi-tenant PaaS that answers only from platform documentation, validates every citation in code, refuses when evidence is missing, and drafts Jira replies a human must confirm before posting.
 
-**Executive summary.** Support engineers re-derive answers that already exist in documentation, charts, CRDs and error tables, then retype them into tickets. This product puts that material behind a hybrid retrieval index and a pipeline where trust is enforced by code rather than prompt wording: every conclusion carries a numbered citation checked against the material actually supplied, out-of-range citations are stripped, and insufficient evidence produces an explicit refusal. The same pipeline reads open Jira tickets, drafts replies behind a quality gate, and waits for explicit confirmation; a runtime switch disables the integration instantly. The repository ships 294 offline tests, a fixture self-check, a 45-item golden set and an evaluation path needing no model credentials.
+**Executive summary.** Support engineers re-derive answers that already exist in documentation, charts, CRDs and error tables, then retype them into tickets. This product puts that material behind a hybrid retrieval index and a pipeline where trust is enforced by code rather than prompt wording: every conclusion carries a numbered citation checked against the material actually supplied, out-of-range citations are stripped, and insufficient evidence produces an explicit refusal. The same pipeline reads open Jira tickets, drafts replies behind a quality gate, and waits for explicit confirmation; a runtime switch disables the integration instantly. The repository ships 315 offline tests, a fixture self-check, a 45-item golden set and an evaluation path needing no model credentials.
 
 ## 2. The problem
 
@@ -68,7 +68,7 @@ Asking a model to "never invent and always cite" is a request, not a guarantee. 
 | Human gate on writes | Auto-send off, `{"confirm": true}` required, 409 on repeat | Posts directly | Not applicable | The human is the gate |
 | Answer confidence | Every draft carries a 0-1 score with a five-factor breakdown and a plain-language reason; auto-send needs both a clean gate and a score above the threshold | None, or a self-rating the model produces about itself | None | Confidence is unrecorded |
 | Auditability | Query, tenant, tier, vector state, timings, candidates, returned ids, feedback tags | Request logs at best | Search analytics | None |
-| Offline testability | 294 tests against fake gateways, no credentials | Needs live calls | Metric-free | Not testable |
+| Offline testability | 315 tests against fake gateways, no credentials | Needs live calls | Metric-free | Not testable |
 | Footprint | Stdlib HTTP server, single-file UI, JSON storage, optional PostgreSQL; only mandatory third-party import is PyYAML | Framework, vector database, orchestration library | Existing stack | Existing stack |
 
 Every extra runtime component is a vulnerability surface and an upgrade obligation; this runs as one process with one config file.
@@ -78,7 +78,7 @@ Every extra runtime component is a vulnerability surface and an upgrade obligati
 **Test suite (executed).** `python -m unittest discover -s tests` reports:
 
 ```
-Ran 294 tests in 21.2s
+Ran 315 tests in 21.2s
 OK (skipped=2)
 ```
 
@@ -87,6 +87,10 @@ Both skips are environment-dependent. Real HTTP fake gateways stand in for the L
 **Fixture self-check (executed).** `python testdata/tools/check_fixtures.py` runs 32 checks (the tool prints its own tally) and exits 0. It asserts that the injection strings, hidden text, fake credentials and broken links the expectations refer to are actually present, so an invalidated assertion cannot stay green, and that the 10 error codes match across documentation, code and README.
 
 **Golden set.** 45 items in `testdata/golden/golden-set.yaml`, 6 of them refusal cases the knowledge base genuinely does not cover. `expectations.yaml` adds deterministic assertions needing no model: file states, deprecation signals, secret rejection, injection quarantine, identifier recall, version filtering, ordering.
+
+**Evaluation baseline (executed).** `python scripts/eval.py` reports `hit@5 1.000`, `recall@5 0.987`, `MRR 1.000`, deprecated-above-expected `0.000` over 39 scored items. With `--with-model` it adds citation coverage `1.000`, refusal accuracy `0.833`, over-refusal `0.000`, `must_contain 0.846`. The same script gates CI via `--fail-under-hit`.
+
+**The limitation, stated rather than hidden.** Those questions were written against this 23-document corpus, so `hit@5 = 1.000` proves the pipeline does not bury a known answer - it does not prove real user phrasing is recallable. Rebuilding the golden set from real closed tickets is the next evaluation task, and it is the first data we ask a buyer for.
 
 **Observed retrieval (executed).** `python scripts/ask.py "ERR_DEPLOY_3308 troubleshooting" --top 3 --show-breakdown` reports tier `L3`, 155 candidates, `vectors: no_index`, and the identifier term at its full 0.800 weight, with the two documents containing that code ranked first. This is the query pure vector search loses.
 
@@ -118,7 +122,7 @@ Prerequisite: Python 3.12 and `pip install pyyaml`. No key, no Jira account and 
 python -m unittest discover -s tests
 ```
 
-*Notice:* 294 tests, two environment skips, no credentials: "runs offline" is demonstrated, not described.
+*Notice:* 315 tests, two environment skips, no credentials: "runs offline" is demonstrated, not described.
 
 **Step 2 - build the index.**
 

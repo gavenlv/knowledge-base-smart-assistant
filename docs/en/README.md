@@ -46,7 +46,7 @@ python scripts/jira.py list [--status draft] [--json]
 python scripts/jira.py show <draft_id>
 python scripts/jira.py confirm <draft_id>      # the only command that writes to Jira
 python scripts/jira.py reject <draft_id> --reason "handled manually"
-python -m unittest discover -s tests -v        # observed: Ran 294 tests, OK (skipped=2), ~21 s
+python -m unittest discover -s tests -v        # observed: Ran 315 tests, OK (skipped=2), ~21 s
 python testdata/tools/check_fixtures.py        # exit 0 = fixtures healthy; -v prints fidelity estimates
 ```
 
@@ -609,7 +609,45 @@ present; the 10 error codes agree three ways; the ticket sample has required fie
 the code corpus parses with the expected Chart/CRD/schema properties. Fixtures rot too: a path rename would
 otherwise make an assertion silently vacuous while CI stays green.
 
-`python -m unittest discover -s tests` gives `Ran 294 tests ... OK (skipped=2)` in about 21 seconds, fully
+`scripts/eval.py` is the baseline report `docs/09` phase 0 asks for. It scores the golden set and needs no
+credentials unless you ask for the answer metrics:
+
+```bash
+python scripts/build_index.py
+python scripts/eval.py                       # retrieval metrics only: hit@k, recall@k, MRR, deprecated-top
+python scripts/eval.py --with-model          # adds citation coverage, refusal accuracy, over-refusal, must_contain
+python scripts/eval.py --json data/eval/r.json
+python scripts/eval.py --fail-under-hit 0.65 # CI gate; docs/09 phase 0 threshold
+```
+
+Measured baseline on this repository (45 items, top_k=5, 39 scored + 6 refusal cases):
+
+| Metric | Value | Note |
+|---|---|---|
+| hit@5 | 1.000 | expected document present for every scored item |
+| recall@5 | 0.987 | one item expects two documents but surfaces one |
+| MRR | 1.000 | the expected document is always rank 1 |
+| deprecated as top | 0.000 | counted only when a stale page beats the expected one; three legacy questions legitimately expect legacy pages |
+| citation coverage | 1.000 | share of non-refusal answers carrying valid citations |
+| refusal accuracy | 0.833 | 5 of the 6 refusal cases declined; the miss (g45) answered with a cited "this is your business code, here is the platform-side requirement" |
+| over-refusal | 0.000 | no answerable question was refused |
+| must_contain | 0.846 | literal facts present in the generated answer; varies ~1 point between runs at temperature 0.2, so use it as a trend, not a gate |
+
+Read the retrieval numbers with suspicion: the golden-set questions were written against this 23-document corpus,
+and `docs/08 §2.1` explicitly forbids that. hit@5 = 1.000 proves the pipeline does not bury a known answer; it
+does not prove real user phrasing is recallable. Replacing these items with questions mined from closed tickets is
+the highest-value evaluation work left.
+
+The first run also found a real defect: the model declining in prose (`这个问题我无法回答`) left
+`Answer.refused` False, so a refusal carrying citations scored as *strong* evidence - confidence, the Jira gate
+and the refusal-rate metric were all wrong. `answer.py` now detects a decline in the opening sentence
+(`_looks_like_refusal`) and sets `refused=True, reason="the model judged the material insufficient"`. Detection is
+a phrase list by necessity, so it is measured rather than assumed, in two passes: the first widening matched
+`无法给出` and refused g32 ("give me the full error-code table"), which is a partial answer followed by the rows it
+could confirm; the final list keeps first-person forms plus explicit document-coverage phrases, and refusal
+accuracy went 0.000 → 0.833 with over-refusal at 0.000.
+
+`python -m unittest discover -s tests` gives `Ran 315 tests ... OK (skipped=2)` in about 21 seconds, fully
 offline; `tests/fake_gateway.py` and `tests/fake_jira.py` are real HTTP servers, so the LLM, embedding, rerank and
 Jira clients are exercised over the wire. Coverage by module: ingest gates (`test_ingest.py`), secrets layering
 (`test_secrets.py`), recall and vector degradation (`test_retrieval.py`, `test_vector_recall.py`), embeddings
@@ -668,7 +706,7 @@ scripts/             build_index, build_vectors, ask, serve, jira, smoke_deepsee
 web/index.html       single-file UI (no build, no CDN)
 config/              settings.example.yaml, secrets.example.yaml
 testdata/            corpus, adversarial, scenarios, golden, tools/check_fixtures.py
-tests/               294 offline tests plus fake LLM gateway and fake Jira
+tests/               315 offline tests plus fake LLM gateway and fake Jira
 docs/                design documents (Chinese, by design)
 docs/en/README.md    this document
 docs/pitch/          English sales pitch

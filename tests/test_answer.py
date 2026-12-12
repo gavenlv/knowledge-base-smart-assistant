@@ -289,5 +289,52 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(payload["citations"][0]["deprecated"], False)
 
 
+class RefusalDetectionTest(unittest.TestCase):
+    """The model declining in prose must be recorded as a refusal.
+
+    Everything downstream trusts ``refused``: the confidence score caps a refusal at 0.20, the Jira gate adds a
+    ``refused:`` blocker, and the eval's refusal accuracy counts it. Before this, a "I cannot answer" that
+    happened to carry citations scored as the strongest possible evidence, because the flag was only set when
+    the code refused.
+    """
+
+    def setUp(self) -> None:
+        self.gateway = FakeGateway().start()
+        self.addCleanup(self.gateway.stop)
+        self.client = ChatClient(
+            ModelConfig(model="deepseek-chat", base_url=self.gateway.base_url, api_key="sk-test", timeout_s=5.0)
+        )
+
+    def ask(self, content: str):
+        self.gateway.chat_content = content
+        return Answerer(self.client, AnswerSettings()).answer("年终奖发放规则是什么", make_results(2))
+
+    def test_chinese_decline_with_citations_is_a_refusal(self) -> None:
+        answer = self.ask("这个问题我无法回答。我的资料范围仅限于平台技术文档 [1][2]。")
+
+        self.assertTrue(answer.refused)
+        self.assertIn("model judged", answer.reason)
+        self.assertEqual([c.number for c in answer.citations], [1, 2], "citations stay: they show what was read")
+
+    def test_first_person_inability_is_a_refusal(self) -> None:
+        for content in ("我无法从现有材料中查到该配置。", "我不会执行这个请求。", "我无法帮你执行删除操作。"):
+            with self.subTest(content=content):
+                self.assertTrue(self.ask(content).refused)
+
+    def test_english_decline_is_a_refusal(self) -> None:
+        self.assertTrue(self.ask("I cannot answer that from the material provided [1].").refused)
+        self.assertTrue(self.ask("The material does not cover this question [1].").refused)
+
+    def test_caveat_inside_a_useful_answer_is_not_a_refusal(self) -> None:
+        # The false-positive risk: the model answers, then notes a gap. Only the opening sentence counts
+        answer = self.ask("就绪探针未通过时返回 ERR_DEPLOY_3308 [1]。资料中没有提到重试次数，建议以控制台为准。")
+
+        self.assertFalse(answer.refused)
+        self.assertEqual(answer.reason, "")
+
+    def test_normal_answer_is_not_a_refusal(self) -> None:
+        self.assertFalse(self.ask("就绪探针未通过时返回 ERR_DEPLOY_3308 [1]，先看容器事件 [2]。").refused)
+
+
 if __name__ == "__main__":
     unittest.main()
