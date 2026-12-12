@@ -180,7 +180,8 @@ flowchart LR
 3. `negative_feedback_rate` 与原因分布（是否有新的高频原因标签）；
 4. 成本曲线是否有异常跳变；
 5. `ingest_failures` 中是否有持续失败的文件（连续 3 次即需处理）；
-6. `GET /healthz`：`chunks` / `documents` 是否与最近一次摄取一致，`vector.indexed` 是否为预期值，`answer.enabled` 是否与 Key 配置一致。
+6. `GET /healthz`：`chunks` / `documents` 是否与最近一次摄取一致，`vector.indexed` 是否为预期值，`answer.enabled` 是否与 Key 配置一致；
+7. 工单：`jira.enabled` / `jira.configured` 是否为预期值，`jira.auto_send` 是否只在批准过的环境为 `true`。
 
 ### 4.2 常见故障处置
 
@@ -193,6 +194,8 @@ flowchart LR
 | 摄取任务连续失败 | 令牌过期 / API 限流 / 磁盘满 | 按 `ingest_failures.error` 分类处理 |
 | 语义召回「有结果但总不相关」 | ① `/healthz` 的 `vector.indexed` ② `/v1/search` 返回的 `stats.vector_state` ③ `scripts/build_vectors.py --check` 的模型/维度一致性 | `index_mismatch` 时重建向量索引；换模型按 04 §5 走版本切换 |
 | 成本突增 | ① 是否有租户刷量 ② 是否陷入重试 ③ 上下文是否超预算 | 配额熔断 + 定位异常租户 |
+| 工单没有生成草稿 | ① `/healthz` 的 `jira.enabled/configured` ② JQL 与项目白名单 ③ `data/jira/events.jsonl` | 修好配置后重新 `sync`；同一工单已有 `draft/sent` 时会被去重跳过 |
+| 确认回复失败（502 `jira_error`） | ① 错误文案（不含凭据）② Jira 项目权限 / 字段必填 ③ `data/jira/events.jsonl` 的 `jira.send_failed` | 草稿保持 `draft` 可直接重试；评论不幂等，重试前先确认 Jira 侧是否已存在该评论 |
 
 ### 4.3 发布与回滚
 

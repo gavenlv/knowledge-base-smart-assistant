@@ -67,6 +67,7 @@ class SecretsSettings:
     llm_api_key: str = ""
     embed_api_key: str = ""
     rerank_api_key: str = ""
+    jira_api_token: str = ""
     source_path: Path | None = None
 
     @property
@@ -79,6 +80,7 @@ class SecretsSettings:
             "llm": bool(self.llm_api_key),
             "embed": bool(self.embed_api_key),
             "rerank": bool(self.rerank_api_key),
+            "jira": bool(self.jira_api_token),
         }
 
 
@@ -104,11 +106,13 @@ def _load_secrets(path: Path) -> SecretsSettings:
     llm = _section(loaded, "llm")
     embed = _section(loaded, "embed")
     rerank = _section(loaded, "rerank")
+    jira = _section(loaded, "jira")
     return SecretsSettings(
-        # 同时支持嵌套（与 settings 段一致）与扁平（单文件只放三行时更省事）
+        # 同时支持嵌套（与 settings 段一致）与扁平（单文件只放几行时更省事）
         llm_api_key=str(llm.get("api_key") or loaded.get("llm_api_key") or "").strip(),
         embed_api_key=str(embed.get("api_key") or loaded.get("embed_api_key") or "").strip(),
         rerank_api_key=str(rerank.get("api_key") or loaded.get("rerank_api_key") or "").strip(),
+        jira_api_token=str(jira.get("api_token") or loaded.get("jira_api_token") or "").strip(),
         source_path=path,
     )
 
@@ -253,6 +257,64 @@ class ApiSettings:
 
 
 @dataclass(frozen=True)
+class JiraSettings:
+    """Jira 工单对接配置。
+
+    默认关闭且 ``auto_send`` 默认 False：接入外部系统并且能自动对外发言，
+    必须由使用者明确打开两道开关，否则只生成草稿等待人工确认（docs/07）。
+    """
+
+    enabled: bool = False
+    base_url: str = ""
+    # basic = Cloud（email + API Token）；bearer = Server/DC 的 Personal Access Token；none 仅用于内网测试
+    auth: str = "basic"
+    email: str = ""
+    # 密钥来自 config/secrets.yaml 的 jira.api_token（或环境变量 JIRA_API_TOKEN）；
+    # repr=False 避免异常日志把整份配置打印出来时带上 token
+    api_token: str = field(default="", repr=False)
+    api_version: int = 2
+    # 留空则由 projects 生成默认 JQL；两者都为空则无法同步
+    jql: str = ""
+    projects: tuple[str, ...] = ()
+    max_results: int = 10
+    # 自动回复总开关。即使为 true，也只对 projects 白名单里的项目生效
+    auto_send: bool = False
+    # 自动发送前的最低要求：引用数、正文长度上限、是否禁止以废弃文档为主要依据
+    min_citations: int = 1
+    max_draft_chars: int = 4000
+    require_no_deprecated: bool = True
+    # 发送成功后给工单打的标签（留空则不写标签，只需评论权限）
+    mark_label: str = ""
+    queue_path: Path = PROJECT_ROOT / "data" / "jira" / "drafts.jsonl"
+    # 运行期开关的持久化位置：界面/接口 toggle 后的状态存这里，重启后保持
+    state_path: Path = PROJECT_ROOT / "data" / "jira" / "state.json"
+    tenant_id: str = ""
+    timeout_s: float = 15.0
+
+    @property
+    def configured(self) -> bool:
+        """凭据与地址齐全，可以装配客户端（与是否打开无关）。"""
+        if not self.base_url.strip():
+            return False
+        # 缺 token 时不装配 Jira：让服务以「工单未启用」运行，而不是每次同步都 401
+        return self.auth == "none" or bool(self.api_token.strip())
+
+    @property
+    def active(self) -> bool:
+        """配置层面的初始状态；运行期可被 toggle 改写（见 JiraService.is_enabled）。"""
+        return self.enabled and self.configured
+
+    def resolved_jql(self) -> str:
+        if self.jql.strip():
+            return self.jql.strip()
+        if self.projects:
+            projects = ", ".join(project for project in self.projects)
+            # 只取未完成工单；按更新时间升序，先处理久未响应的
+            return f"project in ({projects}) AND statusCategory != Done ORDER BY updated ASC"
+        return ""
+
+
+@dataclass(frozen=True)
 class IngestSettings:
     root: Path = PROJECT_ROOT / "testdata"
     docs_root: Path = PROJECT_ROOT / "testdata" / "corpus" / "docs"
@@ -285,6 +347,7 @@ class Settings:
     embed: EmbedSettings = field(default_factory=EmbedSettings)
     store: StoreSettings = field(default_factory=StoreSettings)
     api: ApiSettings = field(default_factory=ApiSettings)
+    jira: JiraSettings = field(default_factory=JiraSettings)
     secrets: SecretsSettings = field(default_factory=SecretsSettings)
     source_path: Path | None = None
 
@@ -326,6 +389,7 @@ class Settings:
         embed = _section(data, "embed")
         store = _section(data, "store")
         api = _section(data, "api")
+        jira = _section(data, "jira")
 
         def resolve(raw: Any, default: Path) -> Path:
             if not raw:
@@ -337,6 +401,7 @@ class Settings:
         default_embed = EmbedSettings()
         default_store = StoreSettings()
         default_api = ApiSettings()
+        default_jira = JiraSettings()
         env = os.environ
 
         # 密钥文件先读、后注入：所有端点用的是同一份「当前密钥」，不会出现只更新了一半的情况
@@ -356,6 +421,11 @@ class Settings:
             or str(llm.get("api_key") or "")
         )
         rerank_api_key = secrets.rerank_api_key or str(l1.get("api_key") or "")
+        jira_projects_raw = env.get("JIRA_PROJECTS") or jira.get("projects") or ()
+        if isinstance(jira_projects_raw, str):
+            jira_projects = tuple(part.strip() for part in jira_projects_raw.split(",") if part.strip())
+        else:
+            jira_projects = tuple(str(part).strip() for part in jira_projects_raw if str(part).strip())
 
         return cls(
             llm=LLMSettings(
@@ -432,6 +502,26 @@ class Settings:
                 max_top_k=int(api.get("max_top_k", 30)),
                 static_dir=resolve(api.get("static_dir"), default_api.static_dir),
                 tenant_header=str(api.get("tenant_header", default_api.tenant_header)),
+            ),
+            jira=JiraSettings(
+                enabled=_env_bool("JIRA_ENABLED", bool(jira.get("enabled", False))),
+                base_url=str(_env_str("JIRA_BASE_URL") or jira.get("base_url", "")).rstrip("/"),
+                auth=str(_env_str("JIRA_AUTH") or jira.get("auth", "basic")).lower(),
+                email=str(_env_str("JIRA_EMAIL") or jira.get("email", "")),
+                api_token=str(_env_str("JIRA_API_TOKEN") or secrets.jira_api_token),
+                api_version=int(_env_str("JIRA_API_VERSION") or jira.get("api_version", 2)),
+                jql=str(_env_str("JIRA_JQL") or jira.get("jql", "")),
+                projects=jira_projects,
+                max_results=int(jira.get("max_results", 10)),
+                auto_send=_env_bool("JIRA_AUTO_SEND", bool(jira.get("auto_send", False))),
+                min_citations=int(jira.get("min_citations", 1)),
+                max_draft_chars=int(jira.get("max_draft_chars", 4000)),
+                require_no_deprecated=bool(jira.get("require_no_deprecated", True)),
+                mark_label=str(jira.get("mark_label", "")),
+                queue_path=resolve(jira.get("queue_path"), default_jira.queue_path),
+                state_path=resolve(jira.get("state_path"), default_jira.state_path),
+                tenant_id=str(jira.get("tenant_id", "")),
+                timeout_s=float(jira.get("timeout_s", 15)),
             ),
             secrets=secrets,
             source_path=candidate if candidate.exists() else None,

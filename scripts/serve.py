@@ -52,6 +52,11 @@ def main() -> int:
         + (f"（{settings.embed.model}）" if settings.embed.active else "（检索走三路词法召回）")
     )
     print(f"存储：{settings.store.kind}")
+    if settings.jira.configured:
+        projects = ", ".join(settings.jira.projects) or "未配置白名单"
+        print(f"工单：{settings.jira.base_url}  项目：{projects}  配置默认：{'开启' if settings.jira.enabled else '关闭'}")
+    else:
+        print("工单：未配置（需要 jira.base_url 与 config/secrets.yaml 的 jira.api_token）")
 
     try:
         store = build_store(settings)
@@ -76,6 +81,10 @@ def main() -> int:
     )
     if application.answerer is None:
         print("回答生成：关闭（/v1/ask 将返回 503，仅 /v1/search 可用）")
+    if application.jira is not None:
+        mode = "自动回复已开启" if settings.jira.auto_send else "仅生成草稿（人工确认后回复）"
+        state = "已开启" if application.jira.is_enabled else "已关闭"
+        print(f"工单运行状态：{state} · {mode}（界面或 scripts/jira.py on|off 可随时切换）")
 
     serve(application, args.host, args.port)
     return 0

@@ -98,3 +98,25 @@ answer:
   max_chunks_per_doc: 3
   # 近重复段落去重阈值（词集合 Jaccard），>0.9 视为互相拷贝
   dedup_threshold: 0.9
+
+# Jira 工单对接：读取工单 → 检索并生成回复草稿 → 人工确认后回复（或按策略自动回复）。
+# 凭据在 config/secrets.yaml 的 jira.api_token（Cloud 用 API Token，Server/DC 用 PAT）。
+jira:
+  enabled: false
+  base_url: ""              # 例如 https://your-domain.atlassian.net
+  # basic：Cloud，email + API Token；bearer：Server/DC 的 PAT；none：仅内网假服务测试
+  auth: basic
+  email: ""                 # basic 认证必填
+  api_version: 2            # 2 兼容 Cloud 与 Server/DC；用 3 时评论会自动转 ADF
+  projects: []              # 允许处理的工单项目，例如 [SUP, PAAS]
+  jql: ""                   # 留空则由 projects 生成「未完成按更新时间升序」
+  max_results: 10           # 单次同步最多处理多少张工单
+  # 自动回复总开关。即使为 true，也只对 projects 白名单项目生效；默认 false 只生成草稿
+  auto_send: false
+  min_citations: 1          # 自动发送前要求的最少引用数
+  max_draft_chars: 4000     # 草稿正文上限，超出截断参考资料列表
+  require_no_deprecated: true   # 主要依据是废弃文档时禁止自动发送
+  mark_label: ""            # 发送成功后追加的标签，例如 ai-assisted（留空则不写标签）
+  tenant_id: ""             # 记录到草稿里的租户标识，便于多租户审计
+  timeout_s: 15
+  queue_path: data/jira/drafts.jsonl

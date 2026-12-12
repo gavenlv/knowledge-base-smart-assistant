@@ -35,6 +35,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .answer import Answerer
 from .embeddings import EmbeddingClient
+from .jira import JiraDisabled, JiraError, JiraService, JiraUnavailable, build_jira_service
 from .llm.client import ChatClient
 from .rerank.factory import build_from_settings
 from .rerank.pipeline import RerankOutcome, RerankPipeline
@@ -47,6 +48,8 @@ from .vector_index import VectorIndex
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _TENANT_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _DOC_TYPE_RE = re.compile(r"^[a-z0-9]{1,8}$")
+_JIRA_DRAFT_ACTION_RE = re.compile(r"^/v1/jira/drafts/([0-9a-f]{32})/(confirm|reject)$")
+_DRAFT_STATUSES = frozenset({"draft", "sent", "rejected", "failed"})
 
 ALLOWED_FILTERS = frozenset({"version_label", "path_prefix", "doc_type", "include_deprecated"})
 ALLOWED_REASON_TAGS = frozenset({"wrong_answer", "outdated", "too_vague", "not_found", "other"})
@@ -76,6 +79,7 @@ class Application:
     embedder: EmbeddingClient | None = None
     answerer: Answerer | None = None
     store: Store | None = None
+    jira: JiraService | None = None
     static_dir: Path | None = None
     write_stderr: Callable[[str], None] = field(default=lambda message: print(message, file=sys.stderr))
 
@@ -101,6 +105,20 @@ class Application:
                 "api_key_configured": self.settings.has_api_key,
             },
             "store": {"kind": self.store.kind if self.store is not None else None},
+            "jira": self.jira_status(),
+        }
+
+    def jira_status(self) -> dict[str, Any]:
+        """只报告状态与策略，不泄漏任何凭据。
+
+        ``enabled`` 是**运行期开关**（可 toggle），``configured`` 表示凭据/地址是否齐全。
+        """
+        return {
+            "enabled": bool(self.jira is not None and self.jira.is_enabled),
+            "configured": self.jira is not None,
+            # 自动回复默认关闭；这里只报告策略
+            "auto_send": bool(self.jira is not None and self.settings.jira.auto_send),
+            "projects": list(self.settings.jira.projects),
         }
 
     def search(self, query: str, top_k: int, filters: Mapping[str, Any]) -> dict[str, Any]:
@@ -201,6 +219,96 @@ class Application:
             self.write_stderr(f"[feedback] 写入失败：{type(exc).__name__}: {exc}")
             raise ApiError(503, "store_error", "反馈写入失败") from exc
         return {"ok": True, "request_id": request_id}
+
+    # ------------------------------------------------------------------ Jira 工单
+
+    def jira_sync(self, payload: Mapping[str, Any], tenant_id: str | None) -> dict[str, Any]:
+        """拉取工单并生成草稿。``auto_send`` 只是「允许尝试」，仍需配置总开关与草稿门禁。"""
+        service = self._require_jira()
+
+        jql = payload.get("jql")
+        if jql is not None and (not isinstance(jql, str) or len(jql) > 1000):
+            raise ApiError(400, "invalid_jql", "jql 必须是不超过 1000 字符的字符串")
+
+        limit = payload.get("limit")
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100):
+            raise ApiError(400, "invalid_limit", "limit 必须是 1..100 的整数")
+
+        auto_send = payload.get("auto_send", False)
+        if not isinstance(auto_send, bool):
+            raise ApiError(400, "invalid_auto_send", "auto_send 必须是布尔值")
+
+        try:
+            return service.sync(jql=jql, limit=limit, auto_send=auto_send, tenant_id=tenant_id or "")
+        except JiraDisabled as exc:
+            raise ApiError(503, "jira_disabled", str(exc)) from exc
+        except JiraUnavailable as exc:
+            raise ApiError(503, "jira_unavailable", str(exc)) from exc
+        except JiraError as exc:
+            raise ApiError(502, "jira_error", str(exc)) from exc
+
+    def jira_set_enabled(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """运行期开关：只要求凭据齐全，不要求当前是打开状态（否则关掉之后就再也打不开）。"""
+        service = self._jira_service()
+        enabled = payload.get("enabled")
+        if not isinstance(enabled, bool):
+            raise ApiError(400, "invalid_enabled", "enabled 必须是布尔值")
+        service.set_enabled(enabled)
+        return {"jira": self.jira_status()}
+
+    def jira_drafts(self, status: str | None, limit: int) -> dict[str, Any]:
+        service = self._require_jira()
+        if status and status not in _DRAFT_STATUSES:
+            raise ApiError(400, "invalid_status", f"status 只能是 {sorted(_DRAFT_STATUSES)}")
+        drafts = service.list(status=status or None, limit=limit)
+        return {"drafts": [draft.to_dict() for draft in drafts], "count": len(drafts)}
+
+    def jira_confirm(self, draft_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        service = self._require_jira()
+        # 人工确认必须显式：防止前端误触或跨站表单直接触发对外发言
+        if payload.get("confirm") is not True:
+            raise ApiError(400, "confirmation_required", '发送前必须显式确认：请求体传 {"confirm": true}')
+        try:
+            draft = service.send(draft_id, mode="manual")
+        except KeyError as exc:
+            raise ApiError(404, "draft_not_found", "草稿不存在") from exc
+        except ValueError as exc:
+            raise ApiError(409, "draft_conflict", str(exc)) from exc
+        except JiraError as exc:
+            raise ApiError(502, "jira_error", str(exc)) from exc
+        return {"draft": draft.to_dict()}
+
+    def jira_reject(self, draft_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        service = self._require_jira()
+        reason = payload.get("reason") or ""
+        if not isinstance(reason, str) or len(reason) > 500:
+            raise ApiError(400, "invalid_reason", "reason 必须是不超过 500 字符的字符串")
+        try:
+            draft = service.reject(draft_id, reason=reason)
+        except KeyError as exc:
+            raise ApiError(404, "draft_not_found", "草稿不存在") from exc
+        except ValueError as exc:
+            raise ApiError(409, "draft_conflict", str(exc)) from exc
+        return {"draft": draft.to_dict()}
+
+    def _jira_service(self) -> JiraService:
+        if self.jira is None:
+            raise ApiError(
+                503,
+                "jira_unavailable",
+                "Jira 工单对接未配置：需要 jira.base_url 与 secrets 中的 jira.api_token",
+            )
+        return self.jira
+
+    def _require_jira(self) -> JiraService:
+        service = self._jira_service()
+        if not service.is_enabled:
+            raise ApiError(
+                503,
+                "jira_disabled",
+                '工单系统已关闭：先打开开关（POST /v1/jira/enable，请求体 {"enabled": true}）',
+            )
+        return service
 
     # ------------------------------------------------------------------ 内部
 
@@ -424,6 +532,7 @@ def build_application(
     embedder: EmbeddingClient | None = None,
     answerer: Answerer | None = None,
     store: Store | None = None,
+    jira: JiraService | None = None,
     static_dir: Path | None = None,
 ) -> Application:
     """装配运行期对象。测试可以传入任意已构造好的组件。"""
@@ -455,6 +564,18 @@ def build_application(
     if answerer is None and settings.has_api_key:
         answerer = Answerer(ChatClient(settings.llm.to_model_config()), settings.answer)
 
+    if jira is None and settings.jira.configured:
+        try:
+            jira = build_jira_service(
+                settings,
+                SearchService(index, pipeline, settings.retrieval, embedder=embedder),
+                answerer,
+            )
+        except ValueError as exc:
+            # 配置不完整时不让整个服务起不来：检索/问答仍可用，工单接口返回 503
+            print(f"[jira] 配置无效，工单功能未启用：{exc}", file=sys.stderr)
+            jira = None
+
     return Application(
         settings=settings,
         index=index,
@@ -462,6 +583,7 @@ def build_application(
         embedder=embedder,
         answerer=answerer,
         store=store,
+        jira=jira,
         static_dir=static_dir or settings.api.static_dir,
     )
 
@@ -500,8 +622,14 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(200, self.application.health(), request_id)
             elif route.path == "/v1/documents":
                 self._documents(route.query, request_id)
+            elif route.path == "/v1/jira/drafts":
+                self._jira_drafts(route.query, request_id)
             elif route.path == "/v1/search":
                 raise ApiError(405, "method_not_allowed", "请使用 POST /v1/search")
+            elif route.path == "/v1/jira/sync":
+                raise ApiError(405, "method_not_allowed", "请使用 POST /v1/jira/sync")
+            elif route.path == "/v1/jira/enable":
+                raise ApiError(405, "method_not_allowed", "请使用 POST /v1/jira/enable")
             elif route.path == "/favicon.ico":
                 self._send_bytes(204, b"", "image/x-icon", request_id)
             else:
@@ -516,8 +644,15 @@ class _Handler(BaseHTTPRequestHandler):
         request_id = self._request_id()
         try:
             route = urlsplit(self.path)
-            if route.path not in {"/v1/search", "/v1/ask", "/v1/feedback"}:
-                if route.path in {"/healthz", "/v1/documents", "/"}:
+            action = _JIRA_DRAFT_ACTION_RE.match(route.path)
+            if route.path not in {
+                "/v1/search",
+                "/v1/ask",
+                "/v1/feedback",
+                "/v1/jira/sync",
+                "/v1/jira/enable",
+            } and action is None:
+                if route.path in {"/healthz", "/v1/documents", "/", "/v1/jira/drafts"}:
                     raise ApiError(405, "method_not_allowed", "该路径只支持 GET")
                 raise ApiError(404, "not_found", "未知路径")
 
@@ -544,6 +679,25 @@ class _Handler(BaseHTTPRequestHandler):
                 filters = validate_filters(payload.get("filters"))
                 result = app.ask(query, top_k, filters)
                 app.audit(request_id, tenant_id, query, filters, result)
+                self._send_json(200, {**result, "request_id": request_id}, request_id)
+                return
+
+            if route.path == "/v1/jira/sync":
+                result = app.jira_sync(payload, tenant_id)
+                self._send_json(200, {**result, "request_id": request_id}, request_id)
+                return
+
+            if route.path == "/v1/jira/enable":
+                result = app.jira_set_enabled(payload)
+                self._send_json(200, {**result, "request_id": request_id}, request_id)
+                return
+
+            if action is not None:
+                draft_id, action_name = action.group(1), action.group(2)
+                if action_name == "confirm":
+                    result = app.jira_confirm(draft_id, payload)
+                else:
+                    result = app.jira_reject(draft_id, payload)
                 self._send_json(200, {**result, "request_id": request_id}, request_id)
                 return
 
@@ -611,6 +765,17 @@ class _Handler(BaseHTTPRequestHandler):
         if not 1 <= limit <= 200 or offset < 0:
             raise ApiError(400, "bad_request", "limit 必须在 1..200，offset 必须 >= 0")
         self._send_json(200, self.application.documents(limit, offset), request_id)
+
+    def _jira_drafts(self, query: str, request_id: str) -> None:
+        params = parse_qs(query)
+        try:
+            limit = int((params.get("limit") or ["50"])[0])
+        except ValueError as exc:
+            raise ApiError(400, "bad_request", "limit 必须是整数") from exc
+        if not 1 <= limit <= 200:
+            raise ApiError(400, "bad_request", "limit 必须在 1..200")
+        status = (params.get("status") or [""])[0].strip() or None
+        self._send_json(200, self.application.jira_drafts(status, limit), request_id)
 
     def _serve_index(self, request_id: str) -> None:
         static_dir = self.application.static_dir

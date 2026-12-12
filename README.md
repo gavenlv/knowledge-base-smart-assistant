@@ -7,7 +7,7 @@
 - 回归测试数据：[testdata/README.md](testdata/README.md)
 
 ```bash
-python -m unittest discover -s tests -v  # 代码测试（195 个，含真 HTTP 假网关，全部离线；1 个 PG 分支按环境跳过）
+python -m unittest discover -s tests -v  # 代码测试（243 个，含真 HTTP 假网关/假 Jira，全部离线；2 个按环境跳过）
 python testdata/tools/check_fixtures.py  # 测试数据自洽校验，退出码 0 为健康
 ```
 
@@ -22,6 +22,7 @@ python testdata/tools/check_fixtures.py  # 测试数据自洽校验，退出码 
 | `answer.py` | 上下文组装（同章节合并、单文档 ≤3 段、近重复去重、预算）+ 引用后校验（越界引用剔除、证据不足拒答） |
 | `api.py` | 标准库 HTTP API：`/v1/search`、`/v1/ask`、`/v1/documents`、`/v1/feedback`、`/healthz`，含请求体上限、租户只认请求头、审计留痕 |
 | `store/` | 存储层：`JsonStore`（默认，零依赖）+ `PgStore`（psycopg 可选，`schema.sql` 对齐 docs/04） |
+| `jira/` | 工单对接：REST 客户端（Basic/PAT、ADF 兼容）、工单分诊与草稿门禁、JSONL 草稿队列、确认/忽略 |
 | `web/index.html` | 单文件界面（无构建、无 CDN）：检索/问答切换、引用卡片、废弃与版本徽标、反馈 |
 | `settings.py` | 配置加载：默认值 < `config/settings.example.yaml` < `config/settings.local.yaml` < 环境变量 |
 | `llm/client.py` | OpenAI 兼容客户端（零第三方依赖），换模型只改配置 |
@@ -38,7 +39,48 @@ python scripts/build_vectors.py --check                    # 校验向量与 chu
 python scripts/ask.py "ERR_DEPLOY_3308 怎么排查" --show-breakdown
 python scripts/ask.py "出站白名单怎么配" --search-only      # 只检索，不生成
 python scripts/serve.py                                    # 启动 API + 界面：http://127.0.0.1:8080/
+python scripts/jira.py list                                # 工单草稿列表（待确认 / 已回复 / 已忽略）
+python scripts/jira.py sync --limit 5                      # 拉取工单并生成草稿（默认不自动回复）
+python scripts/jira.py confirm <draft_id>                   # 人工确认后写入 Jira 评论
 ```
+
+## 工单对接（Jira）
+
+读工单 → 检索知识库 → 生成回复草稿 → **人工确认后**回复。三步对应的命令：
+
+```bash
+python scripts/jira.py sync            # POST /v1/jira/sync：拉取未完成工单，逐单生成草稿
+python scripts/jira.py list            # GET  /v1/jira/drafts：看待确认草稿与质量门禁
+python scripts/jira.py confirm <id>    # POST /v1/jira/drafts/<id>/confirm：写评论到 Jira
+python scripts/jira.py reject <id> --reason 已人工处理   # 忽略，不回复
+```
+
+界面里是同一套接口：切到「工单（Jira）」→「同步工单」→ 展开草稿 →「确认回复」/「忽略」。
+
+| 关注点 | 行为 |
+|---|---|
+| 默认行为 | `jira.auto_send=false`：**只生成草稿**，不会对外发言 |
+| 自动回复 | 需同时满足 ① 配置 `auto_send=true` ② 请求带 `auto_send`（界面永不传）③ 项目在白名单 ④ 草稿无 blocker，缺一即留人工确认 |
+| 质量门禁 | 无证据、未配置模型、模型拒答、无引用、引用不足、主要依据是废弃文档、超长都会进 `blockers` |
+| 人工确认 | 必须 `{"confirm": true}`，只对 `status=draft` 生效（重复确认 409） |
+| 失败语义 | 评论写入失败时草稿保持 `draft` 并可重试，不会「标了已发其实没发」 |
+| 凭据 | `config/secrets.yaml` 的 `jira.api_token`（Cloud：email + API Token；Server/DC：Bearer PAT） |
+
+配置片段（完整注释见 [config/settings.example.yaml](config/settings.example.yaml)）：
+
+```yaml
+jira:
+  enabled: true
+  base_url: https://your-domain.atlassian.net
+  auth: basic                  # basic | bearer（Server/DC 的 PAT）| none（仅内网假服务）
+  email: support@example.com
+  api_version: 2               # 用 3 时评论自动转 ADF
+  projects: [SUP]              # 白名单为空时永不自动发送
+  auto_send: false             # 先只出草稿；策略稳定后再考虑打开
+```
+
+- 队列落 `data/jira/drafts.jsonl`、事件落 `data/jira/events.jsonl`（均已 gitignore）。文件队列按**单写入者**设计：多实例部署需要共享卷，或把队列迁到 PG。
+- 门禁与写操作约束见 [docs/07 §10](docs/07-security.md)，流程见 [docs/02 §4.4](docs/02-architecture.md)，排障见 [docs/08 §4.2](docs/08-operations-and-eval.md)。
 
 ## 向量召回：有和没有两条路
 
@@ -76,6 +118,7 @@ Copy-Item config/secrets.example.yaml  config/secrets.yaml           # 密钥（
 - LLM：`LLM_API_KEY` / `DEEPSEEK_API_KEY`
 - 嵌入：`EMBED_API_KEY`（留空则复用 LLM Key；`embed.enabled=true` 时才生效）
 - Rerank：`RERANK_API_KEY`
+- Jira：`JIRA_API_TOKEN`（另有 `JIRA_ENABLED` / `JIRA_BASE_URL` / `JIRA_AUTH` / `JIRA_EMAIL` / `JIRA_JQL` / `JIRA_PROJECTS` / `JIRA_AUTO_SEND` 可覆盖配置）
 - 密钥文件路径可用 `SA_SECRETS` 改写（容器里挂载 secret 时用，例如 `/run/secrets/kb.yaml`）
 
 `base_url` / `model` 指向任意 OpenAI 兼容端点即可（DeepSeek、OpenAI、公司网关转发的 Claude / Gemini 同理），代码不需要改。

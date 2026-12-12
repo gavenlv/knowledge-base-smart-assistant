@@ -23,6 +23,8 @@
     --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 8px 24px rgba(16, 24, 40, .06);
   }
   * { box-sizing: border-box; }
+  /* flex/grid 的 display 会盖掉 [hidden] 的默认 display:none，这里显式兜底 */
+  [hidden] { display: none !important; }
   body {
     margin: 0;
     background: var(--bg);
@@ -112,6 +114,38 @@
   details.snippet summary { cursor: pointer; color: var(--accent); font-size: 12px; }
   details.snippet p { white-space: pre-wrap; font-size: 13px; color: #344054; margin: 8px 0 0; }
   .empty { color: var(--muted); font-size: 14px; padding: 8px 0; }
+  .jira-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 12px 0 6px; }
+  .jira-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; font-weight: 600; position: relative; }
+  .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .switch .slider {
+    width: 38px; height: 20px; border-radius: 999px; background: #d0d5dd;
+    position: relative; transition: background .15s;
+  }
+  .switch .slider::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+    border-radius: 50%; background: #fff; transition: transform .15s;
+  }
+  .switch input:checked + .slider { background: var(--ok); }
+  .switch input:checked + .slider::after { transform: translateX(18px); }
+  .switch input:disabled + .slider { opacity: .5; }
+  .switch input:disabled ~ .switch-label { color: var(--muted); }
+  .switch input:focus-visible + .slider { box-shadow: 0 0 0 3px var(--accent-soft); }
+  .jira-head .hint { color: var(--muted); font-size: 12px; }
+  .jira-actions button {
+    border: 0; border-radius: 8px; background: var(--accent); color: #fff;
+    padding: 8px 16px; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .jira-actions button:disabled { opacity: .6; cursor: progress; }
+  .jira-actions .hint { color: var(--muted); font-size: 12px; }
+  .blockers { color: var(--warn); font-size: 12px; margin-top: 6px; }
+  .draft-actions { display: flex; gap: 8px; margin-top: 10px; }
+  .draft-actions button {
+    border: 1px solid var(--line); background: var(--panel); border-radius: 8px;
+    padding: 6px 14px; font-size: 13px; cursor: pointer;
+  }
+  .draft-actions button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .draft-actions button:disabled { opacity: .5; cursor: progress; }
   footer { max-width: 980px; margin: 0 auto; padding: 0 24px 40px; color: var(--muted); font-size: 12px; }
   code { background: #f2f4f7; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
   @media (max-width: 640px) {
@@ -139,6 +173,7 @@
   <div class="tabs" role="tablist" aria-label="模式">
     <button role="tab" id="tab-ask" aria-selected="true">问答（带引用）</button>
     <button role="tab" id="tab-search" aria-selected="false">仅检索</button>
+    <button role="tab" id="tab-jira" aria-selected="false">工单（Jira）</button>
   </div>
 
   <form class="search" id="search-form" autocomplete="off">
@@ -172,6 +207,23 @@
     <ul class="results" id="results"></ul>
   </section>
 
+  <section class="panel" id="jira-panel" hidden>
+    <div class="jira-head">
+      <label class="switch">
+        <input type="checkbox" id="jira-toggle" />
+        <span class="slider"></span>
+        <span class="switch-label">工单系统</span>
+      </label>
+      <span class="hint" id="jira-state"></span>
+    </div>
+    <div class="meta" id="jira-meta"></div>
+    <div class="jira-actions">
+      <button type="button" id="jira-sync">同步工单</button>
+      <span class="hint">同步只生成草稿；点「确认回复」后才会写入 Jira。</span>
+    </div>
+    <ul class="results" id="jira-drafts"></ul>
+  </section>
+
   <footer>
     请求 ID：<code id="request-id">—</code> · 引用与文档链接必须可回溯；废弃文档会显式标注。
   </footer>
@@ -182,7 +234,7 @@
   "use strict";
 
   const $ = (id) => document.getElementById(id);
-  const state = { mode: "ask", lastRequestId: null, lastChunkIds: [] };
+  const state = { mode: "ask", lastRequestId: null, lastChunkIds: [], jira: null };
 
   function setBanner(text, kind) {
     const banner = $("banner");
@@ -217,7 +269,10 @@
       } else {
         parts.push("向量：未启用");
       }
+      if (data.jira) parts.push(data.jira.enabled ? "工单：已开启" : "工单：已关闭");
       $("health-text").textContent = parts.join(" · ");
+      state.jira = data.jira || null;
+      applyJiraState();
       const dot = $("health-dot");
       dot.className = "dot " + (data.status === "ok" ? "ok" : "bad");
     } catch (error) {
@@ -452,8 +507,245 @@
     state.mode = mode;
     $("tab-ask").setAttribute("aria-selected", String(mode === "ask"));
     $("tab-search").setAttribute("aria-selected", String(mode === "search"));
-    $("submit").textContent = mode === "ask" ? "提问" : "检索";
-    if (mode === "search") $("answer-panel").hidden = true;
+    $("tab-jira").setAttribute("aria-selected", String(mode === "jira"));
+    const isJira = mode === "jira";
+    $("search-form").hidden = isJira;
+    $("examples").hidden = isJira;
+    $("jira-panel").hidden = !isJira;
+    if (isJira) {
+      $("answer-panel").hidden = true;
+      $("results-panel").hidden = true;
+      applyJiraState();
+      loadDrafts();
+    } else {
+      $("submit").textContent = mode === "ask" ? "提问" : "检索";
+      if (mode === "search") $("answer-panel").hidden = true;
+    }
+  }
+
+  // ---------------------------------------------------------------- Jira 工单
+
+  const DRAFT_STATUS = { draft: "待确认", sent: "已回复", rejected: "已忽略", failed: "失败" };
+
+  // 开关状态全部来自 /healthz 的 jira 段：enabled=运行期开关，configured=凭据是否齐全
+  function applyJiraState() {
+    const jira = state.jira || {};
+    const toggle = $("jira-toggle");
+    toggle.checked = !!jira.enabled;
+    toggle.disabled = !jira.configured;
+    $("jira-sync").disabled = !jira.enabled;
+    if (!jira.configured) {
+      $("jira-state").textContent = "未配置：需要 jira.base_url 与 secrets 中的 jira.api_token，无法打开";
+    } else if (jira.enabled) {
+      $("jira-state").textContent = "已开启 · 同步只生成草稿" +
+        (jira.auto_send ? "（自动回复策略已开启）" : "，确认后才回复");
+    } else {
+      $("jira-state").textContent = "已关闭 · 不会读取或回复任何工单";
+    }
+  }
+
+  async function toggleJira() {
+    const toggle = $("jira-toggle");
+    const target = toggle.checked;
+    toggle.disabled = true;
+    try {
+      const data = await request("/v1/jira/enable", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: target })
+      });
+      state.jira = data.jira;
+      setBanner(target ? "工单系统已打开。" : "工单系统已关闭：不会读取或回复任何工单。", "info");
+      await loadDrafts();
+    } catch (error) {
+      setBanner(error.message, "error");
+    } finally {
+      applyJiraState();   // 失败时按服务端状态回滚，避免界面和服务不一致
+    }
+  }
+
+  async function loadDrafts() {
+    const list = $("jira-drafts");
+    const meta = $("jira-meta");
+    list.textContent = "";
+    meta.textContent = "";
+    if (state.jira && state.jira.configured && !state.jira.enabled) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "工单系统已关闭。打开上方开关后可同步工单。";
+      list.appendChild(empty);
+      return;
+    }
+    try {
+      const data = await request("/v1/jira/drafts?limit=30");
+      const pending = data.drafts.filter((draft) => draft.status === "draft").length;
+      meta.appendChild(badge("待确认 " + pending, pending ? "warn" : "muted"));
+      const total = document.createElement("span");
+      total.textContent = "共 " + data.count + " 条草稿";
+      meta.appendChild(total);
+
+      if (!data.drafts.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = "还没有草稿。点「同步工单」从 Jira 拉取未完成工单并生成建议回复。";
+        list.appendChild(empty);
+        return;
+      }
+      data.drafts.forEach(renderDraft);
+    } catch (error) {
+      if (error.code === "jira_disabled") {
+        setBanner("工单系统已关闭：打开上方开关后可同步工单。", "info");
+      } else if (error.code === "jira_unavailable") {
+        setBanner("工单对接未配置：在 config/settings.local.yaml 填 jira.base_url，并在 config/secrets.yaml 填 jira.api_token。", "info");
+      } else {
+        setBanner(error.message, "error");
+      }
+    }
+  }
+
+  function renderDraft(draft) {
+    const li = document.createElement("li");
+    const head = document.createElement("div");
+    head.className = "res-head";
+
+    const rank = document.createElement("span");
+    rank.className = "rank";
+    rank.textContent = draft.issue_key;
+    head.appendChild(rank);
+
+    const href = safeUrl(draft.issue_url);
+    const title = document.createElement(href ? "a" : "span");
+    title.className = "title";
+    title.textContent = draft.summary || draft.issue_key;
+    if (href) {
+      title.href = href;
+      title.target = "_blank";
+      title.rel = "noopener noreferrer";
+      title.style.color = "inherit";
+      title.style.textDecoration = "none";
+    }
+    head.appendChild(title);
+    head.appendChild(badge(DRAFT_STATUS[draft.status] || draft.status,
+      draft.status === "sent" ? "ok" : (draft.status === "draft" ? "tier" : "muted")));
+    if (draft.auto_send) head.appendChild(badge("满足自动发送条件", "ok"));
+    li.appendChild(head);
+
+    const meta = document.createElement("div");
+    meta.className = "res-path";
+    meta.textContent = (draft.project || "-") + " · " + (draft.created_at || "");
+    li.appendChild(meta);
+
+    if (draft.blockers && draft.blockers.length) {
+      const blockers = document.createElement("div");
+      blockers.className = "blockers";
+      blockers.textContent = "需人工判断：" + draft.blockers.join("、");
+      li.appendChild(blockers);
+    }
+
+    const details = document.createElement("details");
+    details.className = "snippet";
+    const summary = document.createElement("summary");
+    summary.textContent = "查看回复草稿";
+    const body = document.createElement("p");
+    body.textContent = draft.body || "";
+    details.appendChild(summary);
+    details.appendChild(body);
+    li.appendChild(details);
+
+    if (draft.status === "draft") {
+      const actions = document.createElement("div");
+      actions.className = "draft-actions";
+      const confirm = document.createElement("button");
+      confirm.type = "button";
+      confirm.className = "primary";
+      confirm.dataset.action = "confirm";
+      confirm.dataset.id = draft.id;
+      confirm.textContent = "确认回复";
+      const reject = document.createElement("button");
+      reject.type = "button";
+      reject.dataset.action = "reject";
+      reject.dataset.id = draft.id;
+      reject.textContent = "忽略";
+      actions.appendChild(confirm);
+      actions.appendChild(reject);
+      li.appendChild(actions);
+    } else if (draft.error) {
+      const error = document.createElement("div");
+      error.className = "blockers";
+      error.textContent = "备注：" + draft.error;
+      li.appendChild(error);
+    }
+    $("jira-drafts").appendChild(li);
+  }
+
+  async function syncJira() {
+    const button = $("jira-sync");
+    button.disabled = true;
+    button.textContent = "同步中…";
+    try {
+      // 界面永远不请求 auto_send：自动发送只能由配置 + 后端策略决定
+      const data = await request("/v1/jira/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ limit: 10 })
+      });
+      setBanner(
+        "同步完成：扫描 " + data.scanned + " 张，生成 " + data.created +
+        " 条草稿（跳过 " + data.skipped.length + " 张，自动发送 " + data.sent + " 条）",
+        "info"
+      );
+      await loadDrafts();
+    } catch (error) {
+      if (error.code === "jira_disabled") {
+        setBanner("工单系统已关闭：打开上方开关后再同步。", "info");
+        loadHealth();
+      } else {
+        setBanner(error.message, "error");
+      }
+    } finally {
+      button.textContent = "同步工单";
+      applyJiraState();
+    }
+  }
+
+  async function actOnDraft(button) {
+    const id = button.dataset.id;
+    const action = button.dataset.action;
+    if (!id) return;
+
+    if (action === "reject") {
+      const reason = window.prompt("忽略原因（可选，便于后续改进）", "") || "";
+      button.disabled = true;
+      try {
+        await request("/v1/jira/drafts/" + id + "/reject", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reason: reason })
+        });
+        setBanner("已忽略该草稿，不会回复到 Jira。", "info");
+        await loadDrafts();
+      } catch (error) {
+        setBanner(error.message, "error");
+        button.disabled = false;
+      }
+      return;
+    }
+
+    button.disabled = true;
+    button.textContent = "发送中…";
+    try {
+      await request("/v1/jira/drafts/" + id + "/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: true })
+      });
+      setBanner("已回复到 Jira。", "info");
+      await loadDrafts();
+    } catch (error) {
+      setBanner(error.message, "error");
+      button.disabled = false;
+      button.textContent = "确认回复";
+    }
   }
 
   async function sendFeedback(rating) {
@@ -489,6 +781,14 @@
     if (!button) return;
     sendFeedback(Number(button.getAttribute("data-rating")));
   });
+  $("tab-jira").addEventListener("click", () => setMode("jira"));
+  $("jira-sync").addEventListener("click", syncJira);
+  // 草稿列表是动态渲染的，用事件委托而不是逐个绑定
+  $("jira-drafts").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-action]");
+    if (button) actOnDraft(button);
+  });
+  $("jira-toggle").addEventListener("change", toggleJira);
 
   loadHealth();
 })();

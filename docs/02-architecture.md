@@ -122,6 +122,7 @@ flowchart LR
 | 富化 | 文档级摘要、错误码抽取、图片视觉描述 | 不写向量 |
 | 嵌入与写库 | 批量嵌入、事务写 chunk、维护索引版本 | 不做检索 |
 | 评测与报告 | 黄金集回归、线上采样评测、缺口聚类 | 不自动修改知识库 |
+| 工单分诊（Jira） | 拉取未完成工单 → 复用检索/问答生成回复草稿 → 人工确认后写评论 | 不绕过人工确认、不改工单状态与经办人 |
 
 ---
 
@@ -210,6 +211,31 @@ flowchart LR
 ```
 
 闭环的判定标准很简单：**一条负反馈，最终能不能落到「某份文档被改了」或「某条提示词被改了」**。落不下去的反馈就不该采集。
+
+### 4.4 工单回复流程（Jira，草稿优先）
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant OP as 支持人员
+    participant A as 本应用 API
+    participant J as Jira REST
+    participant Q as 草稿队列<br/>(JSONL / 后续 PG)
+
+    OP->>A: POST /v1/jira/sync
+    A->>J: GET /search(jql) 未完成工单
+    J-->>A: 工单列表（summary + 描述）
+    A->>A: 检索知识库 → 生成草稿 + 质量门禁
+    A->>Q: 写入 draft（按工单去重）
+    A-->>OP: scanned / created / skipped / sent
+    OP->>A: GET /v1/jira/drafts
+    A-->>OP: 待确认草稿（含 blockers 与引用）
+    OP->>A: POST /v1/jira/drafts/{id}/confirm {"confirm":true}
+    A->>J: POST /issue/{key}/comment
+    A->>Q: 标记 sent（失败则保留 draft 供重试）
+```
+
+两条路径共用同一个 `send`：**自动发送**只在配置总开关、项目白名单与草稿门禁同时成立时触发；默认只生成草稿，人工确认是唯一会对外发言的动作（门禁细节见 07 §10）。
 
 ---
 
