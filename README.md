@@ -5,6 +5,7 @@
 - 设计与技术方案：[docs/README.md](docs/README.md)
 - 完整英文文档（single comprehensive English document）：[docs/en/README.md](docs/en/README.md)
 - 英文销售/介绍文档（sales pitch）：[docs/pitch/sales-pitch.md](docs/pitch/sales-pitch.md)
+- 中文销售/介绍文档：[docs/pitch/sales-pitch.zh.md](docs/pitch/sales-pitch.zh.md)
 - 学习材料（LLM 原理 / RAG / 如何提高准确性）：[docs/learning/README.md](docs/learning/README.md)
 - 汇报版（单文件 HTML）：[docs/architecture-report/architecture-report.html](docs/architecture-report/architecture-report.html)
 - 回归测试数据：[testdata/README.md](testdata/README.md)

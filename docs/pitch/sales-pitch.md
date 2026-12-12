@@ -84,7 +84,7 @@ OK (skipped=2)
 
 Both skips are environment-dependent. Real HTTP fake gateways stand in for the LLM and Jira, so retrieval, all three rerank tiers, the API contract and the ticket flow run with no credentials and no network.
 
-**Fixture self-check (executed).** `python testdata/tools/check_fixtures.py` runs 12 checks and exits 0. It asserts that the injection strings, hidden text, fake credentials and broken links the expectations refer to are actually present, so an invalidated assertion cannot stay green, and that the 10 error codes match across documentation, code and README.
+**Fixture self-check (executed).** `python testdata/tools/check_fixtures.py` runs 32 checks (the tool prints its own tally) and exits 0. It asserts that the injection strings, hidden text, fake credentials and broken links the expectations refer to are actually present, so an invalidated assertion cannot stay green, and that the 10 error codes match across documentation, code and README.
 
 **Golden set.** 45 items in `testdata/golden/golden-set.yaml`, 6 of them refusal cases the knowledge base genuinely does not cover. `expectations.yaml` adds deterministic assertions needing no model: file states, deprecation signals, secret rejection, injection quarantine, identifier recall, version filtering, ordering.
 

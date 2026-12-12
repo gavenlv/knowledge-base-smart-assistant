@@ -598,7 +598,7 @@ file with its matched rules, identifier recall with `topK`, version filtering (a
 for a current-version question but appears when v1 is asked about), deprecation ordering, citation integrity, and
 the error-code triangulation across the docs table, the Go message table and the README.
 
-`testdata/tools/check_fixtures.py` runs 12 checks and exits non-zero on any failure, independently of application
+`testdata/tools/check_fixtures.py` runs 32 checks and exits non-zero on any failure, independently of application
 code: golden ids unique and every `expected_docs` path present; `must_contain` tokens literally present in the
 declared documents; every declared path exists; assertions non-vacuous (named injection strings, hidden strings,
 secrets and broken links really exist); a full internal-link scan matches the declared broken-link count; scenario
