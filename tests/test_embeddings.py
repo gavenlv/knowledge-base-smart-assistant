@@ -12,9 +12,11 @@ Covers four things that really do break:
 from __future__ import annotations
 
 import sys
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 for path in (ROOT, Path(__file__).resolve().parent):
@@ -144,7 +146,11 @@ class EmbeddingSettingsTest(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            settings = Settings.load(path)
+            # Hermetic: point SA_SECRETS at a file that does not exist, otherwise a developer's real
+            # config/secrets.yaml overrides these values and the test asserts on their key
+            missing = str(Path(directory) / "no-secrets.yaml")
+            with mock.patch.dict(os.environ, {"SA_SECRETS": missing}):
+                settings = Settings.load(path)
 
         self.assertTrue(settings.embed.active)
         self.assertEqual(settings.embed.model, "embed-test")
