@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>平台知识助手 · support-assistant</title>
+<style>
+  :root {
+    --bg: #f5f7fb;
+    --panel: #ffffff;
+    --ink: #16202c;
+    --muted: #5b6b7c;
+    --line: #e2e8f0;
+    --accent: #1f6feb;
+    --accent-soft: #e8f0ff;
+    --warn: #b45309;
+    --warn-soft: #fff4e5;
+    --danger: #b42318;
+    --danger-soft: #fef3f2;
+    --ok: #067647;
+    --ok-soft: #e7f6ee;
+    --radius: 12px;
+    --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 8px 24px rgba(16, 24, 40, .06);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  }
+  header {
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+    padding: 18px 24px;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; }
+  .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .brand h1 { font-size: 18px; margin: 0; letter-spacing: .2px; }
+  .brand .sub { color: var(--muted); font-size: 13px; }
+  .status { margin-left: auto; display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #98a2b3; }
+  .dot.ok { background: var(--ok); }
+  .dot.bad { background: var(--danger); }
+  main { max-width: 980px; margin: 0 auto; padding: 22px 24px 60px; }
+  .tabs { display: flex; gap: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 4px; width: fit-content; }
+  .tabs button {
+    border: 0; background: transparent; padding: 8px 18px; border-radius: 999px;
+    font-size: 14px; color: var(--muted); cursor: pointer;
+  }
+  .tabs button[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  form.search { display: flex; gap: 10px; margin-top: 16px; }
+  form.search input {
+    flex: 1; border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 13px 16px; font-size: 15px; background: var(--panel); outline: none;
+  }
+  form.search input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  form.search button {
+    border: 0; border-radius: var(--radius); background: var(--accent); color: #fff;
+    padding: 0 22px; font-size: 15px; font-weight: 600; cursor: pointer;
+  }
+  form.search button:disabled { opacity: .6; cursor: progress; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .chips button {
+    border: 1px dashed var(--line); background: transparent; color: var(--muted);
+    border-radius: 999px; padding: 5px 12px; font-size: 12px; cursor: pointer;
+  }
+  .chips button:hover { color: var(--accent); border-color: var(--accent); }
+  .banner { margin-top: 16px; padding: 12px 14px; border-radius: var(--radius); font-size: 14px; display: none; }
+  .banner.show { display: block; }
+  .banner.error { background: var(--danger-soft); color: var(--danger); border: 1px solid #fecdca; }
+  .banner.info { background: var(--accent-soft); color: #1d4ed8; border: 1px solid #c7d7fe; }
+  section.panel {
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 18px 20px; margin-top: 18px; box-shadow: var(--shadow);
+  }
+  .meta { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; color: var(--muted); font-size: 12px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; border: 1px solid transparent; white-space: nowrap;
+  }
+  .badge.tier { background: var(--accent-soft); color: var(--accent); border-color: #c7d7fe; }
+  .badge.ok { background: var(--ok-soft); color: var(--ok); border-color: #abefc6; }
+  .badge.warn { background: var(--warn-soft); color: var(--warn); border-color: #fedf89; }
+  .badge.muted { background: #f2f4f7; color: var(--muted); border-color: var(--line); }
+  .answer-text { white-space: pre-wrap; font-size: 15px; margin: 12px 0 0; }
+  .answer-text sup { color: var(--accent); font-weight: 700; padding: 0 1px; }
+  .citations { list-style: none; padding: 0; margin: 16px 0 0; display: grid; gap: 8px; }
+  .citations li {
+    border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 13px;
+    display: flex; gap: 10px; align-items: baseline;
+  }
+  .citations .n { color: var(--accent); font-weight: 700; }
+  .citations a { color: var(--ink); text-decoration: none; border-bottom: 1px dashed var(--line); }
+  .citations a:hover { border-color: var(--accent); color: var(--accent); }
+  .citations .path { color: var(--muted); font-size: 12px; }
+  .feedback { margin-top: 14px; display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 12px; }
+  .feedback button {
+    border: 1px solid var(--line); background: var(--panel); border-radius: 8px;
+    padding: 5px 12px; cursor: pointer; font-size: 12px;
+  }
+  .feedback button:hover { border-color: var(--accent); color: var(--accent); }
+  ul.results { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+  ul.results li { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .res-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .res-head .rank { color: var(--muted); font-size: 12px; min-width: 22px; }
+  .res-head .title { font-weight: 600; font-size: 14px; }
+  .res-head .score { margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .res-path { color: var(--muted); font-size: 12px; margin-top: 2px; word-break: break-all; }
+  .res-path a { color: var(--muted); }
+  details.snippet { margin-top: 8px; }
+  details.snippet summary { cursor: pointer; color: var(--accent); font-size: 12px; }
+  details.snippet p { white-space: pre-wrap; font-size: 13px; color: #344054; margin: 8px 0 0; }
+  .empty { color: var(--muted); font-size: 14px; padding: 8px 0; }
+  footer { max-width: 980px; margin: 0 auto; padding: 0 24px 40px; color: var(--muted); font-size: 12px; }
+  code { background: #f2f4f7; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+  @media (max-width: 640px) {
+    header { padding: 14px 16px; }
+    main { padding: 16px 16px 40px; }
+    .status { width: 100%; margin-left: 0; }
+    form.search { flex-direction: column; }
+    form.search button { padding: 12px 18px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap brand">
+    <h1>平台知识助手</h1>
+    <span class="sub">support-assistant.app.xxx</span>
+    <div class="status">
+      <span class="dot" id="health-dot"></span>
+      <span id="health-text">正在检查状态…</span>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="tabs" role="tablist" aria-label="模式">
+    <button role="tab" id="tab-ask" aria-selected="true">问答（带引用）</button>
+    <button role="tab" id="tab-search" aria-selected="false">仅检索</button>
+  </div>
+
+  <form class="search" id="search-form" autocomplete="off">
+    <input id="query" name="query" type="search" placeholder="输入错误码、配置字段或一句话问题，例如：ERR_NET_4150 怎么排查" aria-label="问题" required />
+    <button id="submit" type="submit">提问</button>
+  </form>
+
+  <div class="chips" id="examples">
+    <button type="button">ERR_NET_4150 怎么排查</button>
+    <button type="button">resources.requests.cpu 怎么配</button>
+    <button type="button">v1 的 deploy.yaml 怎么写</button>
+    <button type="button">出站白名单怎么申请</button>
+  </div>
+
+  <div class="banner" id="banner" role="alert"></div>
+
+  <section class="panel" id="answer-panel" hidden>
+    <div class="meta" id="answer-meta"></div>
+    <div class="answer-text" id="answer-text"></div>
+    <ul class="citations" id="citations"></ul>
+    <div class="feedback" id="feedback" hidden>
+      <span>这个回答有帮助吗？</span>
+      <button type="button" data-rating="1">有帮助</button>
+      <button type="button" data-rating="-1">没帮助</button>
+      <span id="feedback-result"></span>
+    </div>
+  </section>
+
+  <section class="panel" id="results-panel" hidden>
+    <div class="meta" id="results-meta"></div>
+    <ul class="results" id="results"></ul>
+  </section>
+
+  <footer>
+    请求 ID：<code id="request-id">—</code> · 引用与文档链接必须可回溯；废弃文档会显式标注。
+  </footer>
+</main>
+
+<script>
+(() => {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const state = { mode: "ask", lastRequestId: null, lastChunkIds: [] };
+
+  function setBanner(text, kind) {
+    const banner = $("banner");
+    banner.textContent = text || "";
+    banner.className = "banner" + (text ? " show " + kind : "");
+  }
+
+  async function request(path, options) {
+    const response = await fetch(path, options);
+    const requestId = response.headers.get("X-Request-Id");
+    if (requestId) $("request-id").textContent = requestId;
+    let payload = null;
+    try { payload = await response.json(); } catch (_) { payload = null; }
+    if (!response.ok) {
+      const message = payload && payload.error ? payload.error.message : ("HTTP " + response.status);
+      const error = new Error(message);
+      error.code = payload && payload.error ? payload.error.code : "http_error";
+      throw error;
+    }
+    return payload || {};
+  }
+
+  async function loadHealth() {
+    try {
+      const data = await request("/healthz");
+      const parts = [];
+      parts.push(data.chunks + " 段 / " + data.documents + " 篇");
+      parts.push("快照 " + data.as_of);
+      parts.push(data.answer.enabled ? ("回答：" + data.answer.model) : "回答：未配置 Key");
+      if (data.vector.indexed) {
+        parts.push("向量：" + data.vector.dim + " 维");
+      } else {
+        parts.push("向量：未启用");
+      }
+      $("health-text").textContent = parts.join(" · ");
+      const dot = $("health-dot");
+      dot.className = "dot " + (data.status === "ok" ? "ok" : "bad");
+    } catch (error) {
+      $("health-dot").className = "dot bad";
+      $("health-text").textContent = "服务不可用：" + error.message;
+    }
+  }
+
+  function badge(text, kind) {
+    const span = document.createElement("span");
+    span.className = "badge " + (kind || "muted");
+    span.textContent = text;
+    return span;
+  }
+
+  // 文档里的 URL 属于不可信内容：只允许 http(s)，防止 javascript: 之类的伪协议被点击触发
+  function safeUrl(value) {
+    if (!value) return "";
+    try {
+      const url = new URL(value, window.location.origin);
+      return (url.protocol === "https:" || url.protocol === "http:") ? url.href : "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function tierLabel(tier) {
+    if (tier === "L1") return "L1 专用精排";
+    if (tier === "L2") return "L2 模型重排";
+    return "L3 结构化排序";
+  }
+
+  function vectorText(vector) {
+    if (!vector) return "";
+    const map = {
+      used: "语义召回已启用",
+      disabled: "语义召回未配置",
+      no_index: "语义召回未建索引",
+      no_client: "语义召回未装配",
+      index_mismatch: "语义召回维度不一致，已跳过",
+      embed_error: "语义召回本次失败，已跳过"
+    };
+    return map[vector.state] || vector.state || "";
+  }
+
+  function renderMeta(container, stats) {
+    container.textContent = "";
+    container.appendChild(badge(tierLabel(stats.tier), "tier"));
+    if (stats.degraded_from) container.appendChild(badge("由 " + stats.degraded_from + " 降级", "warn"));
+    const vector = vectorText(stats.vector);
+    if (vector) container.appendChild(badge(vector, stats.vector && stats.vector.state === "used" ? "ok" : "muted"));
+    const meta = document.createElement("span");
+    meta.textContent = "返回 " + stats.returned + " / 候选 " + stats.candidates + " · " + stats.took_ms + " ms";
+    container.appendChild(meta);
+  }
+
+  function renderAnswer(answer) {
+    const panel = $("answer-panel");
+    const text = $("answer-text");
+    text.textContent = "";
+    panel.hidden = false;
+
+    // 只把 [n] 渲染成标记，其余文本一律走 textContent，杜绝文档内容里的 HTML 被执行
+    const pattern = /\[(\d{1,2})\]/g;
+    let cursor = 0;
+    let match;
+    while ((match = pattern.exec(answer.text)) !== null) {
+      text.appendChild(document.createTextNode(answer.text.slice(cursor, match.index)));
+      const sup = document.createElement("sup");
+      sup.textContent = match[1];
+      text.appendChild(sup);
+      cursor = match.index + match[0].length;
+    }
+    text.appendChild(document.createTextNode(answer.text.slice(cursor)));
+
+    const list = $("citations");
+    list.textContent = "";
+    (answer.citations || []).forEach((citation) => {
+      const item = document.createElement("li");
+      const number = document.createElement("span");
+      number.className = "n";
+      number.textContent = "[" + citation.number + "]";
+      item.appendChild(number);
+
+      const body = document.createElement("div");
+      const href = safeUrl(citation.url);
+      const title = document.createElement(href ? "a" : "span");
+      title.textContent = citation.title || citation.path;
+      if (href) {
+        title.href = href;
+        title.target = "_blank";
+        title.rel = "noopener noreferrer";
+      }
+      body.appendChild(title);
+      if (citation.deprecated) body.appendChild(document.createTextNode(" "));
+      if (citation.deprecated) body.appendChild(badge("已废弃", "warn"));
+      if (citation.version_label) body.appendChild(document.createTextNode(" "));
+      if (citation.version_label) body.appendChild(badge("版本 " + citation.version_label, "muted"));
+      const path = document.createElement("div");
+      path.className = "path";
+      path.textContent = citation.path;
+      body.appendChild(path);
+      item.appendChild(body);
+      list.appendChild(item);
+    });
+
+    const notes = [];
+    if (answer.refused) notes.push("未生成回答：" + (answer.reason || "证据不足"));
+    if (answer.uncited && !answer.refused) notes.push("回答未包含引用，可信度存疑");
+    if (answer.invalid_citations && answer.invalid_citations.length) {
+      notes.push("已剔除越界引用：" + answer.invalid_citations.join(", "));
+    }
+    if (notes.length) {
+      const note = document.createElement("div");
+      note.className = "banner show info";
+      note.style.marginTop = "12px";
+      note.textContent = notes.join(" · ");
+      text.appendChild(note);
+    }
+    $("feedback").hidden = !answer.citations || answer.citations.length === 0;
+  }
+
+  function renderResults(items) {
+    const panel = $("results-panel");
+    const list = $("results");
+    list.textContent = "";
+    panel.hidden = false;
+
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "没有检索到相关资料。可以补充错误码、服务名或完整配置字段再试。";
+      list.appendChild(empty);
+      return;
+    }
+
+    items.forEach((item, index) => {
+      const li = document.createElement("li");
+      const head = document.createElement("div");
+      head.className = "res-head";
+
+      const rank = document.createElement("span");
+      rank.className = "rank";
+      rank.textContent = String(index + 1) + ".";
+      head.appendChild(rank);
+
+      const href = safeUrl(item.doc.url);
+      const title = document.createElement(href ? "a" : "span");
+      title.className = "title";
+      title.textContent = item.doc.title || item.doc.path;
+      if (href) {
+        title.href = href;
+        title.target = "_blank";
+        title.rel = "noopener noreferrer";
+        title.style.color = "inherit";
+        title.style.textDecoration = "none";
+      }
+      head.appendChild(title);
+
+      if (item.doc.deprecated) head.appendChild(badge("已废弃", "warn"));
+      if (item.flags && item.flags.includes("low_fidelity")) head.appendChild(badge("保真度低", "warn"));
+      if (item.doc.version_label) head.appendChild(badge("版本 " + item.doc.version_label, "muted"));
+
+      const score = document.createElement("span");
+      score.className = "score";
+      score.textContent = "rrf#" + item.scores.rrf_rank + " · " + item.scores.rerank.toFixed(3) + " · " + item.scores.tier;
+      head.appendChild(score);
+      li.appendChild(head);
+
+      const path = document.createElement("div");
+      path.className = "res-path";
+      path.textContent = item.doc.path;
+      li.appendChild(path);
+
+      if (item.text) {
+        const details = document.createElement("details");
+        details.className = "snippet";
+        const summary = document.createElement("summary");
+        summary.textContent = "展开原文片段";
+        const body = document.createElement("p");
+        body.textContent = item.text;
+        details.appendChild(summary);
+        details.appendChild(body);
+        li.appendChild(details);
+      }
+      list.appendChild(li);
+    });
+  }
+
+  async function run(event) {
+    if (event) event.preventDefault();
+    const query = $("query").value.trim();
+    if (!query) return;
+
+    setBanner("");
+    $("submit").disabled = true;
+    $("submit").textContent = state.mode === "ask" ? "生成中…" : "检索中…";
+
+    try {
+      const payload = await request(state.mode === "ask" ? "/v1/ask" : "/v1/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: query, top_k: 8 })
+      });
+      state.lastRequestId = payload.request_id || null;
+      state.lastChunkIds = (payload.items || []).map((item) => item.chunk_id).filter(Boolean);
+      $("feedback-result").textContent = "";
+      $("feedback").hidden = true;
+
+      if (state.mode === "ask" && payload.answer) {
+        $("answer-panel").hidden = true;
+        renderMeta($("answer-meta"), payload.stats);
+        renderAnswer(payload.answer);
+      } else {
+        $("answer-panel").hidden = true;
+      }
+      renderMeta($("results-meta"), payload.stats);
+      renderResults(payload.items || []);
+    } catch (error) {
+      if (error.code === "model_unavailable") {
+        setBanner("当前未配置 LLM Key，只能使用「仅检索」。管理员在 config/settings.local.yaml 填 llm.api_key 后即可启用问答。", "info");
+      } else {
+        setBanner(error.message, "error");
+      }
+    } finally {
+      $("submit").disabled = false;
+      $("submit").textContent = state.mode === "ask" ? "提问" : "检索";
+    }
+  }
+
+  function setMode(mode) {
+    state.mode = mode;
+    $("tab-ask").setAttribute("aria-selected", String(mode === "ask"));
+    $("tab-search").setAttribute("aria-selected", String(mode === "search"));
+    $("submit").textContent = mode === "ask" ? "提问" : "检索";
+    if (mode === "search") $("answer-panel").hidden = true;
+  }
+
+  async function sendFeedback(rating) {
+    if (!state.lastRequestId) return;
+    try {
+      await request("/v1/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          request_id: state.lastRequestId,
+          rating: rating,
+          chunk_ids: state.lastChunkIds
+        })
+      });
+      $("feedback-result").textContent = "已记录，谢谢";
+    } catch (error) {
+      $("feedback-result").textContent = "提交失败：" + error.message;
+    }
+  }
+
+  $("search-form").addEventListener("submit", run);
+  $("tab-ask").addEventListener("click", () => setMode("ask"));
+  $("tab-search").addEventListener("click", () => setMode("search"));
+  $("examples").addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    $("query").value = button.textContent;
+    $("query").focus();
+    run(event);
+  });
+  $("feedback").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-rating]");
+    if (!button) return;
+    sendFeedback(Number(button.getAttribute("data-rating")));
+  });
+
+  loadHealth();
+})();
+</script>
+</body>
+</html>

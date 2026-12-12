@@ -66,6 +66,12 @@ flowchart LR
 
 因此强制一条：**`chunks` 的向量表名由 `embedding_model_id` 映射，查询时使用与建表时相同的模型 id 做校验**，不一致直接拒绝检索并返回 `index_mismatch`，而不是硬算。
 
+已落地的校验（`support_assistant/embeddings.py` + `retrieval.py`）：
+
+- `EmbeddingClient` 在第一次成功响应后锁定维度；配置里写了 `embed.dim` 时每次响应都强制校验；
+- 向量索引记录 `model` 与 `dim`；检索前同时比对「当前嵌入模型」与「索引模型」，任一不一致即返回 `index_mismatch` 并退回三路词法召回；
+- `scripts/build_vectors.py --check` 在切换模型/重建后做一次离线体检，不需要启动服务。
+
 ---
 
 ## 3. 能力矩阵
@@ -124,7 +130,7 @@ L3 不是「按 RRF 原序返回」。RRF 只融合了名次，没有用到业�
 score = w1 · rrf_norm
       + w2 · identifier_exact        # 查询中的错误码/字段名在 chunk 中精确出现
       + w3 · title_match             # 章节标题命中查询关键词
-      + w4 · freshness               # 文档 updated 距今的分段衰减
+      + w4 · freshness               # 文档 updated 距**索引快照日**的分段衰减（不读系统时钟）
       + w5 · fidelity                # 解析保真度
       + w6 · deprecated_penalty      # 废弃标记（0/1）；w6 取负值，等价于减分
 ```
@@ -138,14 +144,46 @@ score = w1 · rrf_norm
 | `w3` title_match | 0.3 | 章节标题是最强的语义压缩 |
 | `w4` freshness | 0.2 | 平台版本迭代快，旧文降权但不清零 |
 | `w5` fidelity | 0.2 | 解析不完整的段落不该排在前面 |
-| `w6` deprecated_penalty | -0.5 | 废弃文档保留可见性但不参与竞争 |
+| `w6` deprecated_penalty | **-1.1** | 取值由不变式 `w6 ≤ -(w2 + w3)` 推出，见下 |
 
 L3 的两个配套调整（缺一不可）：
 
 1. **候选数从 30 提到 40，返回从 8 提到 12**：没有模型判断精度时，用更大的召回面换命中率，代价由上下文预算承担；
 2. **上下文预算从 6k 收紧到 4.5k token**：更宽的候选配上同样的预算会导致每段更碎，因此按「章节完整性优先」重新裁剪，宁可少给两篇，不给半句话。
+3. **新鲜度的基准日是索引快照日，不是查询日**：若按查询日计算，同一份语料每天跑出的排序都不同，评测不可复现，「指标为什么昨天还好今天掉了」无法归因；固定为快照日后，新鲜度退化为索引的静态先验，同一索引在任何时刻重排结果完全一致。代价是「长期不重建索引时旧文不会继续降权」——这本来也应该由重建索引解决，而不是靠排序层的时钟漂移来掩盖。
 
 > L3 的排序结果必须**可解释**：每个分数要能拆成上面六项。没有这一条，线上出现「为什么这篇排第一」时无法回答，也就无法修复。
+
+### 4.3.1 废弃权重不是调出来的，是推出来的
+
+初版把 `w6` 设为 `-0.5`，在语料上实测立刻暴露一个问题：查询「`resources.cpu` 还能用吗」时，v1 文档因为**精确命中标识符**（+0.8）而排到了当前版本文档之前。这不是排序技巧问题，而是安全问题——用户按过期字段名配置，正是 R11 描述的故障入口。
+
+因此 `w6` 由一个不变式决定，而不是靠调参试出来：
+
+```
+w6 ≤ -(w2 + w3)
+```
+
+理由：废弃文档可能同时获得「标识符精确命中」与「标题完全匹配」两个上限优势，若惩罚不足以抵消这两项之和，它就必然能在某些查询上压过当前版本文档。取等号即 `-(0.8 + 0.3) = -1.1`，是满足不变式的最小惩罚（再大就等价于硬排除，会让「显式询问 v1 写法」的场景直接拿不到答案）。
+
+这条不变式在代码里被强制校验（`Weights.__post_init__`），避免后续校准实验把它悄悄改回去。
+
+> 实现：`support_assistant/rerank/l3.py`（纯计算、无 I/O）；测试见 `tests/test_l3_rerank.py`，其中 `L3CorpusTest` 直接读 `testdata/` 语料验证本文与 `expectations.yaml` 的两条断言（标识符召回、废弃降权）。
+
+### 4.3.2 显式旧版意图时关闭废弃惩罚
+
+`w6 = -1.1` 只在**用户没说要旧版**时生效。若查询本身在问旧版本（`v1`、`v1.8`、`旧版`、`旧写法`、`历史版本`、`已废弃` 等），惩罚项置零，废弃文档与当前文档同台竞争。
+
+为什么必须有这一条：不做的话，「v1 的 deploy.yaml 怎么写」这类查询里，旧文档会被一堆**只偶然提到该字段**的当前文档压住——`-1.1` 足以抵消标识符命中，旧文档连前 12 都进不去。此时不是「降权」，而是把知识删掉了，与 §4.3.1 里「取等号是最小惩罚」的初衷相反。
+
+判定刻意保守（`has_legacy_intent`）：
+
+| 做法 | 后果 |
+|---|---|
+| 只认明确指向旧版本的词，不认「版本」「区别」这类泛词 | 漏判只是回到默认降权；误判会让废弃文档污染「现在该怎么配」 |
+| 用与其他信号同一套分词（ASCII 词 + 中文二元组）判定 | 避免两处口径不一致导致 `v1` 认得出、`v1.8` 认不出 |
+
+代价：同时问两个版本（「v1 和 v2.3 的部署差别」）时旧文档不再降权。这正是需要的——compare 意图本来就要求多版本证据并列（[06 §2](06-retrieval-and-answering.md)）。
 
 ### 4.4 三档的取舍
 
@@ -257,9 +295,10 @@ model:
       timeout_ms: 3000
       max_retries: 1
     l3:
-      weights: { rrf: 1.0, identifier: 0.8, title: 0.3, freshness: 0.2, fidelity: 0.2, deprecated: -0.5 }
+      weights: { rrf: 1.0, identifier: 0.8, title: 0.3, freshness: 0.2, fidelity: 0.2, deprecated: -1.1 }
       candidate_k: 40
       return_k: 12
+      as_of: index_snapshot    # 新鲜度基准：索引快照日，禁止用 date.today()
   embed:
     model: text-embedding-1024
     dim: 1024
@@ -268,6 +307,8 @@ model:
 ```
 
 > `score_direction: auto` 表示由探测确定；只有在探测两次结论不一致时才允许手工固定，且必须在配置注释里写明原因。
+
+> **密钥不在本文件**。LLM / 嵌入 / rerank 的 Key 统一放在 `config/secrets.yaml`（启动时加载一次，已被 .gitignore 忽略；模板 `config/secrets.example.yaml` 可提交且值为空）。优先级：环境变量 > secrets 文件 > settings 文件；容器部署用 `SA_SECRETS` 指向挂载的 secret。文件存在但格式错误会启动即失败——带着半个 Key 运行到第一次调用才报 401，排查成本高得多。
 
 ---
 
@@ -300,7 +341,58 @@ model:
 
 ---
 
-## 11. 与既有文档的关系
+## 11. 实现状态与本地验证
+
+三档与能力层均已实现，代码在 `support_assistant/rerank/`：
+
+| 档位 | 文件 | 验证方式 |
+|---|---|---|
+| L1 | `l1.py` | 假网关覆盖：分数方向、缺失候选置底、端点 404、结构异常 |
+| L2 | `l2.py` | 假网关覆盖：代码块包裹、少给编号、散文输出、超时、重试一次成功、真实语料提示词体积 |
+| L3 | `l3.py` | 单元 + 语料集成（标识符召回、废弃降权） |
+| 能力层 | `capability.py` | 三类端点组合 + TTL 缓存 + 网关不支持 `response_format` 的兜底 |
+| 选档降级 | `pipeline.py` | L1 失败直接到 L3（断言 L2 未被调用）、L2 失败降 L3、空输入 |
+
+```bash
+python -m unittest discover -s tests -v     # 195 个测试，全部离线，不消耗模型调用（1 个 PG 分支按环境跳过）
+```
+
+除了重排三档，摄取 → 检索 → 引用问答 → API/界面的离线链路也已落地（不需要 Key 即可跑通）：
+
+| 环节 | 文件 | 说明 |
+|---|---|---|
+| 摄取 | `support_assistant/ingest.py` | 密钥闸门、净化与注入隔离、分节分块、废弃六信号、保真度 |
+| 检索 | `support_assistant/retrieval.py` | 四路召回 + 加权 RRF（标识符 ×2、向量与关键词 ×1、三元组 ×0.5）；向量不可用时退回三路并打点 |
+| 嵌入 | `support_assistant/embeddings.py`、`vector_index.py` | OpenAI 兼容 `/embeddings`、批量与顺序还原、单位向量、维度锁定、`vectors.json` 落盘 |
+| 问答 | `support_assistant/answer.py` | 上下文组装四规则（同章节合并、单文档 ≤3 段、近重复去重、预算）+ 引用后校验 |
+| API | `support_assistant/api.py` | `/v1/search`、`/v1/ask`、`/v1/documents`、`/v1/feedback`、`/healthz`；请求体上限与租户隔离 |
+| 界面 | `web/index.html` | 单文件、无 CDN；检索/问答切换、引用卡片、废弃与版本徽标、反馈 |
+| 存储 | `support_assistant/store/` | `JsonStore`（默认）与 `PgStore`（psycopg 可选，`schema.sql` 对齐 [04 §2](04-data-model.md)） |
+| 配置 | `support_assistant/settings.py`、`config/settings.example.yaml` | 换模型只改配置；密钥集中在 `config/secrets.yaml`（.gitignore 忽略），`settings.local.yaml` 与 `secrets.yaml` 均不提交 |
+
+```bash
+python scripts/build_index.py                              # 摄取落盘，无需 Key
+python scripts/build_vectors.py                            # 可选：建向量索引（需要 /embeddings）
+python scripts/ask.py "ERR_DEPLOY_3308 怎么排查" --show-breakdown
+python scripts/serve.py                                    # API + 界面
+```
+
+本地用真实模型验证（默认 DeepSeek，任何 OpenAI 兼容端点同理）：
+
+```powershell
+$env:LLM_API_KEY = "sk-..."; $env:LLM_MODEL = "deepseek-chat"
+$env:L2_TIMEOUT_S = "20"        # 公网往返慢，本地先放宽；生产不应放宽
+python scripts/smoke_deepseek.py
+```
+
+两个需要注意的取舍：
+
+1. **本地放宽 L2 超时是为了看排序质量，不是为了改生产行为**。生产保持 3 s，超时即降级——否则首 token 延迟失控，而这正是选择降级方案的本意。
+2. **`scripts/smoke_deepseek.py` 里的候选名次按路径字典序给出**，与相关性无关。因此它通过说明「模型确实在工作」，而不是「上游顺手排对了」。
+
+---
+
+## 12. 与既有文档的关系
 
 | 文档 | 关系 |
 |---|---|

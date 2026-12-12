@@ -1,0 +1,100 @@
+# 配置模板（可提交）。
+#
+# 使用方法：复制为 config/settings.local.yaml。
+#   Copy-Item config/settings.example.yaml config/settings.local.yaml
+#   再复制密钥模板：Copy-Item config/secrets.example.yaml config/secrets.yaml
+#
+# 两个本地文件都已在 .gitignore 中忽略，不会进入代码仓库。
+# **所有 API Key 统一放在 config/secrets.yaml**（启动时加载）；本文件的 api_key 字段只为向后兼容保留。
+# 环境变量优先级最高（CI/容器），见 config/secrets.example.yaml 顶部说明。
+
+llm:
+  # 任意 OpenAI 兼容端点：DeepSeek / OpenAI / 公司网关（转发 Claude、Gemini 同理）
+  base_url: https://api.deepseek.com/v1
+  model: deepseek-chat
+  # 留空：密钥在 config/secrets.yaml 的 llm.api_key 填写
+  api_key: ""
+  timeout_s: 60
+  # 网关是否支持 response_format=json_object；不支持会自动退回纯提示词约束
+  json_mode: true
+
+rerank:
+  l2:
+    enabled: true
+    # 生产保持 3s（超时即降级）；本地公网模型往返慢，可放宽到 15~20
+    timeout_s: 20
+    shortlist: 30
+    max_chars: 160
+    retries: 1
+  l1:
+    # 有专用 cross-encoder 端点时填 url，否则留空（自动跳过 L1）
+    url: ""
+    model: bge-reranker
+    # 留空：密钥在 config/secrets.yaml 的 rerank.api_key 填写
+    api_key: ""
+    timeout_s: 1.5
+    top_n: 12
+    score_direction: higher   # higher | lower（距离型分数用 lower）
+
+retrieval:
+  top_k: 8            # 最终返回给生成阶段的文档数
+  candidate_k: 40     # 四路召回融合后进入重排的候选数
+  rrf_k: 60
+  recall:
+    identifier: true  # 错误码 / 配置字段精确召回
+    keyword: true     # 关键词与 IDF 加权
+    trigram: true     # 字符三元组模糊召回
+    # 向量召回开关。true 不等于「一定用向量」：还需要下面 embed 段可用且已建向量索引，
+    # 否则自动跳过并打点（stats.vector_state 会说明原因）
+    vector: true
+
+# 向量嵌入端点（OpenAI 兼容 POST /embeddings）。
+# 默认关闭：网关能力未确认时不发起必然失败的请求；开启后先跑 scripts/build_vectors.py。
+embed:
+  enabled: false
+  base_url: ""              # 留空则复用 llm.base_url
+  model: text-embedding-3-small   # 按网关实际模型名填写
+  api_key: ""               # 留空：在 config/secrets.yaml 的 embed.api_key 填写（为空则复用 LLM Key）
+  timeout_s: 10
+  batch_size: 32
+  dim: 0                    # 0=自动推断；已知时强制校验，不一致直接报错（避免噪声排名）
+  index_path: data/index/vectors.json
+
+# 持久化：json（默认，零依赖）或 pg（需 psycopg + DSN）
+store:
+  kind: json
+  root: data/store                        # JSONL 审计与本地索引位置
+  dsn: ""                                 # pg 必填；也可用 SA_STORE_DSN / DATABASE_URL
+  schema_path: support_assistant/store/schema.sql
+
+# HTTP API（scripts/serve.py 与 web/index.html 使用）
+api:
+  host: 127.0.0.1
+  port: 8080
+  max_body_bytes: 32768     # 请求体上限；超限 413
+  max_query_chars: 2000     # 单个查询长度上限
+  default_top_k: 8
+  max_top_k: 30
+  static_dir: web
+  # 租户只从该请求头读取（由已验签的接入层写入），请求体里的 tenant_id 一律忽略
+  tenant_header: X-Tenant-Id
+
+ingest:
+  # 语料根目录；doc_path 会记录为相对此目录的路径
+  root: testdata
+  docs_root: testdata/corpus/docs
+  adversarial_root: testdata/adversarial
+  index_path: data/index/index.json
+  max_chunk_chars: 1200
+  min_chunk_chars: 80
+
+answer:
+  max_context_chars: 6000
+  max_tokens: 900
+  temperature: 0.2
+  # 低于该证据强度时不生成答案，直接声明无法确认
+  min_candidates: 1
+  # 单文档最多进几段，避免一篇长文档垄断引用槽（docs/06 §4）
+  max_chunks_per_doc: 3
+  # 近重复段落去重阈值（词集合 Jaccard），>0.9 视为互相拷贝
+  dedup_threshold: 0.9

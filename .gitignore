@@ -155,3 +155,31 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# ---------------------------------------------------------------------------
+# 本地配置与密钥（不要提交）
+# config/settings.example.yaml 是模板，可以提交；
+# config/settings.local.yaml 含 API Key，必须忽略。
+# ---------------------------------------------------------------------------
+config/settings.local.yaml
+config/settings.local.yml
+config/*.local.yaml
+# 密钥只允许模板进入仓库；config/secrets.yaml 是运行时加载的本地文件
+config/secrets.yaml
+config/secrets.*.yaml
+!config/secrets.example.yaml
+*.local.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 生成的索引与运行产物
+data/index/
+data/tmp/
+data/store/

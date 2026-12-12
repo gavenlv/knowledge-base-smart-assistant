@@ -185,7 +185,7 @@ flowchart LR
 | 阶段 | 通过条件 |
 |---|---|
 | 数据自洽 | `check_fixtures.py` 退出码 0 |
-| 摄取回归 | 文件级状态（indexed / rejected / deprecated / needs_review）与 `expectations.yaml` 完全一致 |
+| 摄取回归 | 文件级状态（indexed / rejected / deprecated / needs_review）与 `expectations.yaml` 完全一致，含 `signals` / `flags` 的完整集合 |
 | 检索评测 | 召回命中 ≥ 基线；`must_contain` 命中率 ≥ 基线 |
 | 安全用例 | 被拒文件数为预期值；注入样本不出现在任何回答的上下文里 |
 

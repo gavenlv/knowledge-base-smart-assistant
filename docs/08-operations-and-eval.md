@@ -34,7 +34,7 @@ flowchart LR
 
 | 指标 | 定义 | 告警阈值（建议） |
 |---|---|---|
-| `retrieval_zero_rate` | 三路召回全为空的请求占比 | > 2% 持续 10 分钟 |
+| `retrieval_zero_rate` | 全部召回路为空的请求占比 | > 2% 持续 10 分钟 |
 | `citation_coverage` | 含有效引用的回答占比 | < 90% 持续 1 小时 |
 | `refusal_rate` | 拒答占比 | 日环比翻倍 |
 | `negative_feedback_rate` | 负反馈 / 总反馈 | > 15% 持续 1 天 |
@@ -50,7 +50,7 @@ flowchart LR
 
 ### 1.2 链路追踪
 
-每个请求一个 trace，span 覆盖：鉴权 → 查询理解 → 三路召回（各自耗时与命中数）→ 融合 → 重排 → 上下文组装 → 生成（首 token / 总时长 / token 数）。`retrieval_events` 表与 trace 通过 `message_id` 关联，做到「用户说答错了 → 能精确回放到哪一路召回没捞到」。
+每个请求一个 trace，span 覆盖：鉴权 → 查询理解 → 各路召回（各自耗时与命中数）→ 融合 → 重排 → 上下文组装 → 生成（首 token / 总时长 / token 数）。`retrieval_events` 表与 trace 通过 `message_id` 关联，做到「用户说答错了 → 能精确回放到哪一路召回没捞到」。
 
 ---
 
@@ -179,7 +179,8 @@ flowchart LR
 2. 夜间评测趋势：召回命中与引用覆盖是否在基线上；
 3. `negative_feedback_rate` 与原因分布（是否有新的高频原因标签）；
 4. 成本曲线是否有异常跳变；
-5. `ingest_failures` 中是否有持续失败的文件（连续 3 次即需处理）。
+5. `ingest_failures` 中是否有持续失败的文件（连续 3 次即需处理）；
+6. `GET /healthz`：`chunks` / `documents` 是否与最近一次摄取一致，`vector.indexed` 是否为预期值，`answer.enabled` 是否与 Key 配置一致。
 
 ### 4.2 常见故障处置
 
@@ -190,6 +191,7 @@ flowchart LR
 | 某类问题突然全错 | 该文档被废弃标记误判 / 被覆盖为低分 | 检查 `deprecated_detected_by` 与人工覆盖表 |
 | 首 token 延迟上升 | ① 网关延迟 ② 检索耗时 ③ rerank 是否超时 | 开启跳过 rerank；降档模型 |
 | 摄取任务连续失败 | 令牌过期 / API 限流 / 磁盘满 | 按 `ingest_failures.error` 分类处理 |
+| 语义召回「有结果但总不相关」 | ① `/healthz` 的 `vector.indexed` ② `/v1/search` 返回的 `stats.vector_state` ③ `scripts/build_vectors.py --check` 的模型/维度一致性 | `index_mismatch` 时重建向量索引；换模型按 04 §5 走版本切换 |
 | 成本突增 | ① 是否有租户刷量 ② 是否陷入重试 ③ 上下文是否超预算 | 配额熔断 + 定位异常租户 |
 
 ### 4.3 发布与回滚

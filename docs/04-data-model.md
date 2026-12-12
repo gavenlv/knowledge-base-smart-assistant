@@ -305,7 +305,7 @@ RETURNING q.*;
 
 ## 4. 混合检索的 SQL 形状
 
-三路召回用一次 CTE 完成（伪代码，参数化）：
+四路召回（公共向量 / 租户向量 / 标识符 / 模糊串）用一次 CTE 完成（伪代码，参数化）：
 
 ```sql
 WITH q AS (
@@ -444,6 +444,12 @@ stateDiagram-v2
 2. **`deprecated=true` 的引用必须在前端显式标注**，并附 `superseded_by` 链接。
 3. **`parent_context` 与 `text` 分离**：召回用小块，喂模型用父章节，避免为了精确检索把上下文切碎。
 
+> **实现映射（与代码同步）**
+>
+> - [support_assistant/store/schema.sql](../support_assistant/store/schema.sql) 是 §2 的可执行子集：表名与字段语义一致；主键使用摄取产物的 text id（`path#order-hash`）以避免本地再引一层 uuid 映射；向量列用 `double precision[]`，保持「psycopg 可选、pgvector 可选」。
+> - [support_assistant/api.py](../support_assistant/api.py) 实现 §6：`POST /v1/search`、`POST /v1/ask`、`GET /v1/documents`、`POST /v1/feedback`、`GET /healthz`；错误统一为 `{"error": {"code", "message"}}`。
+> - §4 的四路召回在本地实现为内存线性扫描（`SearchIndex.recall`），名次与 RRF 语义和 SQL 形状一一对应；接 pgvector 时替换这一层实现，上层契约不变。
+
 ---
 
 ## 7. 容量与估算（用于验证单库方案可行）
@@ -456,7 +462,7 @@ stateDiagram-v2
 | 向量存储 | 60万 × 1024 × 2B ≈ **1.2 GB** | `halfvec` |
 | HNSW 索引 | ≈ 1.5–2.5 GB | 与 M 相关，常驻内存 |
 | 文本与索引 | ≈ 3–5 GB | 含 tsvector 与 GIN |
-| 单查询延迟 | 检索 200–400 ms（P95） | 三路召回并行 + RRF + rerank |
+| 单查询延迟 | 检索 200–400 ms（P95） | 四路召回并行 + RRF + rerank |
 
 结论：**单实例 PostgreSQL（16 GiB 内存 / 200 GB 磁盘）足以支撑**，无需专用向量库。触发扩容的信号写入 08 的看板（chunk > 200 万、检索 QPS > 50、PG 内存使用率持续 > 80%）。
 

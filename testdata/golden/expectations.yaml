@@ -27,13 +27,20 @@ ingestion:
 
     - path: corpus/docs/v1/deploy-legacy.mdx
       expect: deprecated
-      signals: ["front-matter:deprecated"]
+      # 六信号是「叠加记录」而不是「首个命中即止」：这份文件同时命中声明、替代、横幅、路径与版本，
+      # 全部记录才能在后续按强度分级（docs/05 §6.1）。
+      signals:
+        - front-matter:deprecated
+        - front-matter:superseded
+        - banner
+        - path:v1
+        - version:v1
       supersededBy: /deploy/app-spec-and-values
     - path: corpus/docs/v1/values-reference.mdx
       expect: deprecated
-      signals: ["banner"]
+      signals: ["banner", "path:v1", "version:v1"]
       supersededBy: null
-      notes: 只有横幅信号，没有 front-matter。用于覆盖六信号判定的单信号分支。
+      notes: 没有 front-matter 声明，靠横幅 + v1 目录与版本号命中；单信号分支由 tests/test_ingest.py 的合成用例逐个覆盖。
     - path: corpus/docs/archive/ingress-v0.md
       expect: deprecated
       signals: ["path:archive"]

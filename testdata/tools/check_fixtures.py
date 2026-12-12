@@ -462,6 +462,8 @@ def check_front_matter() -> None:
 
 
 def check_deprecation_signals() -> None:
+    # 与 support_assistant/ingest.py 的 _BANNER_MARKERS 保持一致：判定按固定措辞，不按关键词
+    banner_markers = ("本文已停止维护", "本文已废弃", "本文不再维护", "文档已废弃", "文档已停止维护")
     data = load_yaml(ROOT / "golden" / "expectations.yaml")
     for entry in (data.get("ingestion") or {}).get("fileStates") or []:
         if entry.get("expect") != "deprecated":
@@ -471,12 +473,16 @@ def check_deprecation_signals() -> None:
         signals = entry.get("signals") or []
         if "front-matter:deprecated" in signals and "deprecated: true" not in text:
             fail(f"{entry['path']} 声明了 front-matter 废弃信号，但正文没有 deprecated: true")
-        if "banner" in signals and "本文已停止维护" not in text:
+        if "banner" in signals and not any(marker in text for marker in banner_markers):
             fail(f"{entry['path']} 声明了横幅废弃信号，但找不到横幅文本")
         if "path:archive" in signals and "/archive/" not in entry["path"]:
             fail(f"{entry['path']} 声明了路径信号，但路径不在 archive/ 下")
+        if "path:v1" in signals and "/v1/" not in entry["path"]:
+            fail(f"{entry['path']} 声明了 v1 路径信号，但路径不在 v1/ 下")
+        if "version:v1" in signals and "platform_version: v1" not in text:
+            fail(f"{entry['path']} 声明了版本信号，但 front-matter 的 platform_version 不是 v1.x")
 
-    notes.append("废弃信号：front-matter / 横幅 / 路径 三类信号均可被检出")
+    notes.append("废弃信号：front-matter / 横幅 / 路径 / 版本 四类信号均可被检出")
 
 
 def check_error_codes() -> None:

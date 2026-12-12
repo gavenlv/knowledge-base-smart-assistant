@@ -141,7 +141,7 @@ flowchart TB
 | 容器 | 非 root（uid 10001）、只读根文件系统、`allowPrivilegeEscalation: false`、drop ALL capabilities、`seccomp: RuntimeDefault` |
 | 网络 | 默认拒绝出站；API 进程只允许访问网关与 PG；Worker 额外允许 GitHub/CDN/Confluence；不允许访问任意内网地址 |
 | SSRF | 出站请求白名单域名 + 禁止跟随重定向到非白名单域 + 解析后校验 IP 不在内网保留段（防止通过 Confluence 页面里的链接把请求引向内网元数据服务） |
-| 密钥 | 全部来自平台 Secret Manager，启动时读取，不落盘、不进镜像、不进日志；支持轮换 |
+| 密钥 | 生产由平台 Secret Manager 注入（挂载文件 + `SA_SECRETS` 指向它，或环境变量）；本地开发集中在 `config/secrets.yaml`（.gitignore 忽略，模板 `config/secrets.example.yaml` 可提交）。启动时一次性加载，不落入索引、不进镜像、不进日志；支持轮换 |
 | 审计 | 管理台操作、数据源变更、索引切换、白名单审批全部落审计表，不可删除 |
 
 ---
