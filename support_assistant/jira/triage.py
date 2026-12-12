@@ -1,12 +1,16 @@
-"""工单分诊：把一张 Jira 工单变成「可审阅的回复草稿」，并决定能否自动发送。
+"""Ticket triage: turn a Jira ticket into "a reviewable reply draft" and decide whether it may be sent
+automatically.
 
-这里刻意把「生成」和「是否允许自动发送」分开：
-- 生成只依赖检索与回答层，任何配置下都能产出草稿（没有 LLM 时退化为候选资料清单）；
-- 自动发送是一组**保守的硬门禁**，默认不可能通过：``auto_send`` 关闭、项目白名单为空、
-  证据不足或引用不够都会留在 ``blockers`` 里，等人看一眼。
+Generation and "may be sent automatically" are deliberately kept apart:
+- generation depends only on the retrieval and answer layers and always produces a draft (with no LLM
+  it degrades to a list of candidate references);
+- automatic sending is a set of **conservative hard gates** that by default cannot pass: ``auto_send``
+  is off, the project allowlist is empty, and insufficient evidence or too few citations all stay in
+  ``blockers`` until a human takes a look.
 
-门禁不通过时草稿仍然保留——这让系统在没有自信时依然有用（人只需要改几行），
-比直接不回复更有价值，也比硬着头皮自动回复安全得多。
+When a gate does not pass the draft is still kept - that keeps the system useful when it is not
+confident (a human only has to edit a few lines), which is more valuable than not replying at all and
+far safer than forcing an automatic reply.
 """
 
 from __future__ import annotations
@@ -22,9 +26,9 @@ from ..retrieval import SearchService
 from ..settings import JiraSettings, RetrievalSettings
 from .client import JiraIssue
 
-AUTO_HEADER = "> 本回复由支持助手自动生成，依据知识库资料；如与实际情况不符，请直接回复更正。"
-MANUAL_HEADER = "> 本回复由支持助手起草，已由支持人员确认后发布。"
-NO_LLM_HEADER = "> 未能生成结论（未配置模型），以下是检索到的相关资料，请人工补充回复。"
+AUTO_HEADER = "> This reply was generated automatically by the support assistant based on knowledge base material. If it does not match the actual situation, please reply directly with a correction."
+MANUAL_HEADER = "> This reply was drafted by the support assistant and published after confirmation by support staff."
+NO_LLM_HEADER = "> No conclusion could be generated (no model configured). The related material found is listed below; please complete the reply manually."
 
 
 def _now() -> str:
@@ -32,7 +36,8 @@ def _now() -> str:
 
 
 class _CandidateCitation:
-    """没有模型时把检索结果伪装成引用结构，保证前端/队列只有一种引用形状。"""
+    """With no model, present the retrieval results in the citation structure so the frontend and the
+    queue only ever see one citation shape."""
 
     def __init__(self, number: int, candidate: Any) -> None:
         self.number = number
@@ -57,7 +62,8 @@ class _CandidateCitation:
 
 @dataclass(frozen=True)
 class Draft:
-    """一条待发布的工单回复。``body`` 不含「自动/人工」声明，声明在发送时按 mode 加。"""
+    """A ticket reply waiting to be published. ``body`` does not include the "auto/manual" notice; that
+    is added at send time according to mode."""
 
     id: str
     issue_key: str
@@ -134,7 +140,7 @@ class Draft:
 
 @dataclass
 class TicketTriager:
-    """检索 + 回答 + 门禁。构造后无状态，可在请求间共享。"""
+    """Retrieval + answer + gates. Stateless after construction, so it can be shared across requests."""
 
     searcher: SearchService
     answerer: Answerer | None
@@ -148,7 +154,7 @@ class TicketTriager:
 
         answer: Answer | None = None
         if self.answerer is not None and ranked:
-            answer = self.answerer.answer(f"工单 {issue.key}：{query}", ranked)
+            answer = self.answerer.answer(f"ticket {issue.key}: {query}", ranked)
 
         citations = self._citations(answer, ranked)
         body = self._compose(answer, citations)
@@ -171,12 +177,13 @@ class TicketTriager:
             created_at=_now(),
         )
 
-    # ------------------------------------------------------------------ 组装
+    # ------------------------------------------------------------------ compose
 
     def _citations(self, answer: Answer | None, ranked: Sequence[RankedCandidate]) -> list[Any]:
         if answer is not None and answer.citations:
             return list(answer.citations)
-        # 没有模型时用检索结果的前几条当「候选资料」，结构保持一致便于前端复用
+        # With no model, use the top retrieval results as "candidate references"; keeping the same
+        # structure lets the frontend reuse it
         return [_CandidateCitation(index, item.candidate) for index, item in enumerate(ranked[:5], start=1)]
 
     def _compose(self, answer: Answer | None, citations: Sequence[Any]) -> str:
@@ -184,9 +191,10 @@ class TicketTriager:
             text = NO_LLM_HEADER
         else:
             text = answer.text.strip()
-            if answer.refused and answer.reason != "没有检索到可用资料":
-                # 模型失败与「证据不足」要区分：前者是运维问题，后者是知识缺口
-                text = f"> 自动生成失败（{answer.reason}），以下为检索到的相关资料，请人工补充。\n\n{text}"
+            if answer.refused and answer.reason != "no usable material was retrieved":
+                # A model failure and "insufficient evidence" must be told apart: the first is an
+                # operations problem, the second a knowledge gap
+                text = f"> Automatic generation failed ({answer.reason}); the related material found is listed below, please complete it manually.\n\n{text}"
 
         references = []
         seen: set[str] = set()
@@ -194,27 +202,27 @@ class TicketTriager:
             if citation.path in seen:
                 continue
             seen.add(citation.path)
-            flag = "（已废弃）" if citation.deprecated else ""
+            flag = " (deprecated)" if citation.deprecated else ""
             version = f" [{citation.version_label}]" if citation.version_label else ""
             location = citation.url or citation.path
-            references.append(f"{citation.number}. {citation.title}{version}{flag} — {location}")
+            references.append(f"{citation.number}. {citation.title}{version}{flag} - {location}")
             if len(references) >= 5:
                 break
 
         body = text
         if references:
-            body = f"{body}\n\n参考资料：\n" + "\n".join(references)
+            body = f"{body}\n\nReferences:\n" + "\n".join(references)
         return self._truncate(body)
 
     def _truncate(self, body: str) -> str:
         limit = max(self.settings.max_draft_chars, 200)
         if len(body) <= limit:
             return body
-        # 先砍参考资料（列表尾部），尽量保留结论本身
-        head, separator, _ = body.partition("\n\n参考资料：\n")
+        # Drop the references first (the tail of the list) to keep the conclusion itself as far as possible
+        head, separator, _ = body.partition("\n\nReferences:\n")
         if separator and len(head) < limit:
             return head
-        return body[: limit - 12].rstrip() + "\n…（已截断）"
+        return body[: limit - 12].rstrip() + "\n...(truncated)"
 
     def _blockers(
         self,
@@ -231,7 +239,7 @@ class TicketTriager:
         if self.answerer is None:
             blockers.append("no_llm")
         elif answer is not None and answer.refused:
-            blockers.append(f"refused:{answer.reason or '模型拒答'}")
+            blockers.append(f"refused:{answer.reason or 'model refused'}")
         elif answer is not None and answer.uncited:
             blockers.append("uncited")
 
@@ -240,7 +248,7 @@ class TicketTriager:
         if self.settings.require_no_deprecated and ranked and ranked[0].candidate.deprecated:
             blockers.append("deprecated_top")
         if not self.settings.projects:
-            # 没有项目白名单就永远不自动发送：宁可多一次人工确认
+            # Without a project allowlist we never send automatically: one extra manual confirmation is fine
             blockers.append("no_project_allowlist")
         elif issue.project not in self.settings.projects:
             blockers.append("project_not_allowed")

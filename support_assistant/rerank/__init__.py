@@ -1,12 +1,12 @@
-"""重排层。
+"""Rerank layer.
 
-三档实现共享同一接口（见 docs/10 §4）：
-    L1 专用 cross-encoder reranker      —— 有端点时最优
-    L2 LLM listwise                     —— 无 rerank 但有 chat
-    L3 结构化先验加权                    —— 都没有时的确定性兜底（纯计算）
+Three tiers share a single interface (see docs/10 §4):
+    L1 dedicated cross-encoder reranker  -- best when an endpoint exists
+    L2 LLM listwise                      -- no rerank endpoint but chat is available
+    L3 structured prior weighting        -- deterministic fallback when neither exists (pure computation)
 
-调用方只依赖 ``RerankPipeline.rerank(query, candidates)``，档位选择由能力探测决定，
-业务代码里不应出现 if tier == "L1" 这样的分支。
+Callers depend only on ``RerankPipeline.rerank(query, candidates)``; tier selection is decided
+by capability probing, so business code should never contain branches like if tier == "L1".
 """
 
 from .capability import Capability, CapabilityProbe

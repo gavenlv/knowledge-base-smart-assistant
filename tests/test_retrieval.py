@@ -1,14 +1,15 @@
-"""检索的测试（docs/06 §3）。
+"""Retrieval tests (docs/06 §3).
 
-断言来源：``testdata/golden/expectations.yaml`` 的 ``retrieval`` 段。
-这里不接模型（pipeline 只装 L3），因此测试完全离线、确定性、毫秒级——
-「标识符召回」和「废弃降权」本来就不该依赖模型能力，否则网关抖动会让回归结果随机变红。
+Assertion source: the ``retrieval`` section of ``testdata/golden/expectations.yaml``.
+No model is involved here (the pipeline only has L3), so the tests are fully offline, deterministic
+and take milliseconds -- "identifier recall" and "deprecation down-weighting" should never depend on
+model capability, otherwise gateway jitter would turn the regression red at random.
 
-重点：
-- 错误码/字段名这类查询，靠精确匹配必须进前 K；
-- 显式问 v1 时必须能捞出废弃文档（降权 ≠ 删除）；
-- 问当前版本时，v1 文档不得占住前 3；
-- 同一查询必须给出同一排序（评测可复现的前提）。
+Focus:
+- for error-code/field-name style queries, exact matching must land the document in the top K;
+- an explicit v1 question must still surface deprecated documents (down-weighting != deletion);
+- for a current-version question, v1 documents must not occupy the top 3;
+- the same query must produce the same ranking (a prerequisite for reproducible evaluation).
 """
 
 from __future__ import annotations
@@ -39,7 +40,8 @@ class RetrievalContractTest(unittest.TestCase):
         cls.ingest = ingest_all(IngestSettings())
         payload = cls.ingest.to_json()
         cls.index = SearchIndex(payload["chunks"], cls.ingest.as_of)
-        # 只装 L3：测试要验证的是检索与先验加权，不能因为模型端点不可用就整组失败
+        # L3 only: the test verifies retrieval and prior weighting, so it must not fail as a whole
+        # just because a model endpoint is unavailable
         cls.pipeline = RerankPipeline(L3Reranker(as_of=cls.ingest.as_of))
         cls.service = SearchService(cls.index, cls.pipeline, RetrievalSettings())
 
@@ -47,7 +49,7 @@ class RetrievalContractTest(unittest.TestCase):
         outcome = self.service.search(query, top_k=top_k)
         return [item.candidate.path for item in outcome.results]
 
-    # ------------------------------------------------------------------ 契约
+    # ------------------------------------------------------------------ contract
 
     def test_identifier_recall_matches_expectations(self) -> None:
         for case in self.expectations["retrieval"]["identifierRecall"]:
@@ -81,25 +83,26 @@ class RetrievalContractTest(unittest.TestCase):
 
         outcome = self.service.search(case["query"], top_k=12)
         paths = [item.candidate.path for item in outcome.results]
-        self.assertIn(current, paths, "当前版本文档必须被检索到")
+        self.assertIn(current, paths, "the current-version document must be retrieved")
         if deprecated in paths:
-            self.assertLess(paths.index(current), paths.index(deprecated), "废弃文档不得排在当前版本之前")
+            self.assertLess(paths.index(current), paths.index(deprecated), "a deprecated document must not rank ahead of the current version")
 
         stale = next((item for item in self.service.search("旧版 values 里 resources.cpu 怎么写", top_k=5).results
                       if item.candidate.path == deprecated), None)
-        self.assertIsNotNone(stale, "显式问旧版时必须捞得到废弃文档（降权 ≠ 删除）")
+        self.assertIsNotNone(stale, "an explicit old-version question must still find deprecated documents (down-weighting != deletion)")
         assert stale is not None
-        self.assertTrue(stale.candidate.deprecated, f"必须带废弃标记，前端才能显示「{case['requireBadge']}」")
+        self.assertTrue(stale.candidate.deprecated, f"the flag must be present, otherwise the front end cannot show '{case['requireBadge']}'")
 
     def test_legacy_query_lifts_deprecated_chunk_to_top(self) -> None:
-        # 不问旧版时旧文档被压到后面；明确问 v1 时它必须回到前面，否则等于删掉这部分知识
+        # Without asking about the old version the old document is pushed back; an explicit v1
+        # question must bring it forward, otherwise that part of the knowledge is effectively deleted
         current_top = self.search_paths("deploy.yaml 怎么写", 3)
         self.assertNotIn("corpus/docs/v1/deploy-legacy.mdx", current_top)
 
         legacy_top = self.search_paths("v1 的 deploy.yaml 怎么写", 3)
         self.assertIn("corpus/docs/v1/deploy-legacy.mdx", legacy_top)
 
-    # ------------------------------------------------------------------ 检索本身
+    # ------------------------------------------------------------------ retrieval itself
 
     def test_index_contains_only_ingested_chunks(self) -> None:
         paths = {chunk["doc_path"] for chunk in self.index.chunks}
@@ -113,20 +116,23 @@ class RetrievalContractTest(unittest.TestCase):
         self.assertGreater(stats["vocabulary"], 0)
 
     def test_identifier_route_alone_is_enough(self) -> None:
-        # 关掉关键词与三元组，只靠标识符路：这是「错误码查询不能被语义检索稀释」的底线
+        # Turn off keyword and trigram recall, leaving only the identifier path: this is the floor for
+        # "an error-code query must not be diluted by semantic retrieval"
         greedy = self.index.recall("ERR_NET_4150", limit=10, use_keyword=False, use_trigram=False)
         paths = [candidate.path for candidate in greedy]
-        # 错误码总表与专页都必须在前排
+        # The error-code index page and the dedicated page must both be near the top
         self.assertIn("corpus/docs/network/egress-allowlist.mdx", paths[:5])
         self.assertIn("corpus/docs/ops/troubleshooting-index.mdx", paths[:3])
-        # 顺带提及该错误码的运行平台页不能排到专页前面
+        # A runtime-platform page that merely mentions the error code must not rank above the dedicated page
         compute = [index for index, path in enumerate(paths) if path.startswith("corpus/docs/compute/")]
-        self.assertTrue(compute, "运行平台页应被召回（它们确实提到了该错误码）")
+        self.assertTrue(compute, "runtime-platform pages should be recalled (they do mention the error code)")
         self.assertLess(paths.index("corpus/docs/network/egress-allowlist.mdx"), min(compute))
 
     def test_keyword_route_handles_chinese(self) -> None:
-        # 词面对齐的查询（用户用的词和文档一致）不依赖标识符也应当命中。
-        # 纯同义改写（「出站白名单怎么配」vs 文档里的「允许清单」）需要向量路，见 docs/10 §3。
+        # A lexically aligned query (the user's words match the document) must hit even without the
+        # identifier path.
+        # Pure synonym rewrites ("出站白名单怎么配" vs "允许清单" in the document) need the vector path,
+        # see docs/10 §3.
         candidates = self.index.recall("允许清单怎么登记", limit=10, use_identifier=False, use_trigram=False)
         paths = [candidate.path for candidate in candidates]
         self.assertEqual(paths[:3], ["corpus/docs/network/egress-allowlist.mdx"] * 3)
@@ -139,7 +145,8 @@ class RetrievalContractTest(unittest.TestCase):
         for query in ("", "   ", "zzzz-不存在的词-qqqq"):
             outcome = self.service.search(query, top_k=5)
             self.assertEqual(outcome.tier, "L3")
-            # 无候选时必须返回空结果而不是抛异常，问答层据此走拒答
+            # With no candidates it must return an empty result instead of raising; the answering
+            # layer relies on that to refuse
             self.assertIsInstance(outcome.results, list)
 
     def test_results_are_deterministic(self) -> None:
@@ -163,7 +170,7 @@ class RetrievalContractTest(unittest.TestCase):
         outcome = self.service.search("v1 的 deploy.yaml 怎么写", top_k=12)
         lines = list(format_hits(outcome, limit=12))
         self.assertTrue(lines)
-        self.assertTrue(any("[废弃]" in line for line in lines), "废弃文档必须在展示层有标记")
+        self.assertTrue(any("[deprecated]" in line for line in lines), "deprecated documents must carry a display-layer marker")
         self.assertTrue(all("score=" in line for line in lines))
 
 

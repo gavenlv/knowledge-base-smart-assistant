@@ -1,21 +1,23 @@
-"""L3 重排：模型不可用时的结构化先验加权。
+"""L3 rerank: structured prior weighting when no model is available.
 
-对应 docs/10 §4.3。三条硬约束：
+Corresponds to docs/10 §4.3. Three hard constraints:
 
-1. **纯计算**：不做任何 I/O、不调模型、不读时间以外的外部状态。因此它可以被单元测试
-   完整覆盖，也可以在请求路径上以微秒级成本执行。
-2. **可解释**：每一项分数都能单独取出来（``ScoredCandidate.breakdown``）。线上出现
-   「为什么这篇排第一」时必须能当场回答，否则无法修复。
-3. **确定性**：同一输入必得同一输出。并列时按 ``(rrf_rank, chunk_id)`` 显式打破，
-   不依赖 dict 顺序或排序算法的隐式稳定性。
+1. **Pure computation**: no I/O, no model calls, no external state beyond the time value passed in.
+   That makes it fully unit-testable and cheap enough to run in the request path at microsecond cost.
+2. **Explainable**: every component score can be pulled out individually (``ScoredCandidate.breakdown``).
+   When "why is this one ranked first" comes up in production, the answer must be available on the
+   spot, otherwise it cannot be fixed.
+3. **Deterministic**: identical input must give identical output. Ties are broken explicitly by
+   ``(rrf_rank, chunk_id)``, never relying on dict ordering or sort stability.
 
-分数构成（w6 为负值）：
+Score composition (w6 is negative):
 
     score = w1·rrf_norm + w2·identifier_exact + w3·title_match
           + w4·freshness + w5·fidelity + w6·deprecated_penalty
 
-各项取值范围均为 [0, 1]，因此 score 的理论区间为 [-1.1, 2.5]；默认权重下实际观测区间约 [-0.2, 2.5]。
-分数只用于**同一查询内部**排序与打点，不跨查询比较绝对值。
+Every component is in [0, 1], so the theoretical range of score is [-1.1, 2.5]; with the default
+weights the observed range is roughly [-0.2, 2.5]. Scores are only used for ranking and metrics
+**within a single query**; absolute values are not comparable across queries.
 """
 
 from __future__ import annotations
@@ -44,15 +46,15 @@ __all__ = [
 ]
 
 
-# --------------------------------------------------------------------------- 抽取
+# --------------------------------------------------------------------------- Extraction
 
-# 错误码：ERR_<DOMAIN>_<4 位数字>，与 testdata 语料中的 10 个错误码同构
+# Error codes: ERR_<DOMAIN>_<4 digits>, structurally identical to the 10 error codes in the testdata corpus
 _ERROR_CODE_RE = re.compile(r"ERR_[A-Z]+_\d{4}")
 
-# 点分字段：resources.requests.cpu、network.egress.allow 一类
+# Dotted fields: resources.requests.cpu, network.egress.allow and the like
 _DOTTED_RE = re.compile(r"(?<![\w.])[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)+(?![\w.])")
 
-# v2.3 / v1 这类版本号不是配置字段，需要排除，否则会引入噪声权重
+# Version strings like v2.3 / v1 are not configuration fields and must be excluded, or they add noise weight
 _VERSION_LIKE_RE = re.compile(r"^v\d+(?:\.\d+)*$")
 
 _ASCII_WORD_RE = re.compile(r"[a-z0-9][a-z0-9_+.-]*")
@@ -60,10 +62,11 @@ _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
 
 
 def extract_identifiers(text: str) -> tuple[str, ...]:
-    """从查询里抽出「确定性证据」：错误码与点分配置字段。
+    """Extract "deterministic evidence" from the query: error codes and dotted configuration fields.
 
-    这两类 token 命中与否几乎等价于事实正确与否，因此单独给权重；
-    向量检索对它们不敏感（错误码在语义空间里几乎是随机的），这也是 L3 必须存在的理由之一。
+    Whether these tokens hit is almost equivalent to whether the answer is factually correct, so they
+    get their own weight; vector retrieval is insensitive to them (error codes are nearly random in
+    semantic space), which is one more reason L3 has to exist.
     """
     found: list[str] = list(_ERROR_CODE_RE.findall(text))
     for token in _DOTTED_RE.findall(text):
@@ -79,10 +82,11 @@ def extract_identifiers(text: str) -> tuple[str, ...]:
 
 
 def _terms(text: str) -> frozenset[str]:
-    """轻量分词：ASCII 词 + 中文二元组。
+    """Lightweight tokenisation: ASCII words + CJK bigrams.
 
-    刻意不引入分词依赖：L3 是降级路径，降级路径引入新依赖等于多一个可能失效的环节。
-    中文二元组对「就绪探针」「出站白名单」这类复合名词的召回已经够用。
+    Deliberately no tokenizer dependency: L3 is the degraded path, and adding a dependency to the
+    degraded path adds one more component that can fail. CJK bigrams are already enough recall for
+    compound nouns such as "readiness probe" or "egress allowlist".
     """
     lowered = text.lower()
     terms: set[str] = {t for t in _ASCII_WORD_RE.findall(lowered) if len(t) >= 2}
@@ -95,53 +99,58 @@ def _terms(text: str) -> frozenset[str]:
 
 
 def tokenize(text: str) -> frozenset[str]:
-    """对外暴露的分词入口（检索侧与标题匹配共用同一套切分，避免两处口径不一致）。"""
+    """Public tokenisation entry point (retrieval and title matching share the same splitting, so the two never disagree)."""
     return _terms(text)
 
 
-# 「问的是旧版本」的中文标记。只认明确指向旧版本的说法，不认「版本」这类泛词，
-# 否则「v2 和 v1 的区别」之外的大量问题都会被误判成旧版意图。
+# Chinese markers for "asking about the old version". Only phrases that explicitly point at an old
+# version are accepted; generic words like "version" are not, or a huge number of questions beyond
+# "difference between v2 and v1" would be misjudged as legacy intent.
 _LEGACY_MARKERS: tuple[str, ...] = ("旧版", "老版本", "旧写法", "历史版本", "已废弃", "停止维护", "迁移前")
 _LEGACY_VERSION_RE = re.compile(r"^v1(?:\.\d+)*$")
 
 
 def has_legacy_intent(query: str) -> bool:
-    """查询是否在显式询问旧版本。
+    """Whether the query explicitly asks about an old version.
 
-    存在的理由：废弃惩罚（``w6 = -1.1``）保护的是「没说要旧版」的默认查询——用户按过期字段
-    配置就是 R11 的故障入口。但反过来，用户明确问「v1 的 deploy.yaml 怎么写」时，旧文档
-    正是他需要的答案；此时若仍按 -1.1 扣分，旧文档会被一堆只偶然提到该字段的当前文档压住，
-    等于把知识删掉。docs/10 §4.3.2 记录了这个取舍。
+    Why this exists: the deprecation penalty (``w6 = -1.1``) protects the default query that does
+    not ask for the old version -- a user configuring an expired field is exactly the failure entry
+    point of R11. Conversely, when a user explicitly asks "how do I write deploy.yaml for v1", the old
+    document is the correct answer; still applying -1.1 would let a pile of current documents that
+    merely mention the field outrank it, which amounts to deleting that knowledge. docs/10 §4.3.2
+    records this trade-off.
 
-    判定刻意保守（宁可漏判，不可误判）：漏判只是回到默认的废弃降权，误判则会让废弃文档
-    出现在「现在该怎么配」这类问题的前排。
+    The check is deliberately conservative (rather miss than misfire): a miss only falls back to the
+    default deprecation penalty, while a misfire would push deprecated documents to the front of
+    questions like "how should this be configured now".
     """
     if any(marker in query for marker in _LEGACY_MARKERS):
         return True
     return any(_LEGACY_VERSION_RE.match(term) for term in _terms(query))
 
 
-# --------------------------------------------------------------------------- 各项信号
+# --------------------------------------------------------------------------- Individual signals
 
 
 def rrf_norm(rank: int, k: int = 60) -> float:
-    """把融合名次归一化到 (0, 1]。
+    """Normalise the fused rank into (0, 1].
 
-    标准 RRF 为 1/(k+rank)，除以 rank=1 时的最大值 1/(k+1)，得到与候选集大小无关的
-    相对分数。这样 L3 的分数在不同查询之间可比，便于打点与阈值告警。
+    Standard RRF is 1/(k+rank); dividing by the maximum at rank=1, 1/(k+1), yields a relative score
+    independent of candidate-set size. That makes L3 scores comparable across queries, which helps
+    metrics and threshold alerts.
     """
     if rank < 1:
-        raise ValueError(f"rank 必须从 1 开始，收到 {rank}")
+        raise ValueError(f"rank must start at 1, got {rank}")
     if k < 1:
-        raise ValueError(f"rrf_k 必须为正，收到 {k}")
+        raise ValueError(f"rrf_k must be positive, got {k}")
     return (k + 1) / (k + rank)
 
 
 def identifier_score(query_identifiers: Sequence[str], haystack: str) -> float:
-    """查询标识符在候选文本中的精确命中比例。
+    """Share of query identifiers exactly hit in the candidate text.
 
-    使用边界匹配而非子串匹配：``resources.cpu`` 不应匹配 ``resources.cpus``，
-    否则该信号会退化成噪声。
+    Boundary matching rather than substring matching: ``resources.cpu`` must not match
+    ``resources.cpus``, or this signal degrades into noise.
     """
     if not query_identifiers:
         return 0.0
@@ -155,10 +164,11 @@ def identifier_score(query_identifiers: Sequence[str], haystack: str) -> float:
 
 
 def title_match_score(query_terms: frozenset[str], title: str) -> float:
-    """标题对查询关键词的覆盖率。
+    """Coverage of the query terms by the title.
 
-    只看标题不看正文：正文的语义相关性由向量路负责，L3 补的是「标题即结论」这一强先验
-    （章节标题是作者对内容最高密度的压缩）。
+    Title only, never body: semantic relevance in the body is the vector path's job; L3 adds the strong
+    prior that "the heading is the conclusion" (section headings are the author's densest compression of
+    the content).
     """
     if not query_terms:
         return 0.0
@@ -168,28 +178,31 @@ def title_match_score(query_terms: frozenset[str], title: str) -> float:
     return len(query_terms & title_terms) / len(query_terms)
 
 
-# (天数上限, 分值)，自上而下匹配；超出最后一档按 STALE 计
+# (day limit, value), matched top-down; anything beyond the last bucket counts as STALE
 _FRESHNESS_BUCKETS: tuple[tuple[int, float], ...] = ((90, 1.0), (180, 0.7), (365, 0.4))
 _FRESHNESS_UNKNOWN = 0.3
 _FRESHNESS_STALE = 0.15
 
 
 def freshness_score(updated: date | None, as_of: date) -> float:
-    """按文档 updated 距今的天数分段衰减。
+    """Bucketed decay by days between the document's updated date and now.
 
-    ``as_of`` 是**索引快照日**，不是查询日。这是刻意的：以查询日为基准会让同一份语料在
-    不同日期跑出不同排序，评测不可复现、也无法解释「指标为什么昨天还好今天掉了」。
-    以快照日为基准后，新鲜度变成一个静态先验——同一份索引的任何查询、任何时刻结果都一致。
+    ``as_of`` is the **index snapshot date**, not the query date. That is deliberate: using the query
+    date would make the same corpus rank differently on different days, so evaluation becomes
+    irreproducible and "why did the metric drop today when it was fine yesterday" becomes unanswerable.
+    With the snapshot date, freshness is a static prior -- any query at any time over the same index
+    yields the same result.
 
-    分段而非连续衰减：连续衰减会让天数跨档变成渐变，而跨档本身才是有意义的信号
-    （例如文档从半年未更新变成一年多未更新）。
+    Buckets rather than continuous decay: continuous decay turns crossing a bucket into a gradual
+    change, while the crossing itself is what carries the signal (for example, a document going from
+    half a year stale to over a year stale).
     """
     if updated is None:
         return _FRESHNESS_UNKNOWN
 
     age = (as_of - updated).days
     if age < 0:
-        # 未来日期通常意味着文档时间字段写错，按最新处理而不做惩罚
+        # A future date usually means the document's time field is wrong; treat it as newest rather than penalise it
         age = 0
     for limit, value in _FRESHNESS_BUCKETS:
         if age <= limit:
@@ -197,20 +210,23 @@ def freshness_score(updated: date | None, as_of: date) -> float:
     return _FRESHNESS_STALE
 
 
-# --------------------------------------------------------------------------- 数据结构
+# --------------------------------------------------------------------------- Data structures
 
 
 @dataclass(frozen=True)
 class Weights:
-    """六项权重。
+    """Six weights.
 
-    初值来自 docs/10 §4.3，并且有一条**由语义推导出来**的不变式（不是调参调出来的）：
+    The initial values come from docs/10 §4.3 and include an invariant **derived from the semantics**
+    (not tuned):
 
-        deprecated ≤ -(identifier + title)
+        deprecated <= -(identifier + title)
 
-    含义：废弃文档即使精确命中了错误码或字段名、并且标题完全匹配，也不得压过当前版本文档。
-    否则「旧文档 + 命中标识符」会稳定排在新文档之前——这正是 R11（用户按过期配置上线导致故障）
-    的入口。``__post_init__`` 会强制这条不变式，避免校准实验把安全边界悄悄改掉。
+    Meaning: a deprecated document must not outrank a current-version document even if it exactly hits
+    the error code or field name and its title matches perfectly. Otherwise "old doc + identifier hit"
+    would reliably rank ahead of new docs -- exactly the entry point of R11 (users shipping with an
+    expired config). ``__post_init__`` enforces this invariant so calibration experiments cannot quietly
+    move the safety boundary.
     """
 
     rrf: float = 1.0
@@ -222,22 +238,22 @@ class Weights:
 
     def __post_init__(self) -> None:
         if self.rrf <= 0:
-            raise ValueError("rrf 权重必须为正：它是排序基线，去掉后其余信号失去参照")
+            raise ValueError("rrf weight must be positive: it is the ranking baseline, without it the other signals lose their reference")
         for name in ("identifier", "title", "freshness", "fidelity"):
             if getattr(self, name) < 0:
-                raise ValueError(f"{name} 权重不得为负")
+                raise ValueError(f"{name} weight must not be negative")
 
         floor = -(self.identifier + self.title)
         if self.deprecated > floor:
             raise ValueError(
-                f"deprecated 权重必须 ≤ {floor}（= -(identifier + title)），收到 {self.deprecated}；"
-                "否则废弃文档命中标识符后可压过当前版本文档"
+                f"deprecated weight must be <= {floor} (= -(identifier + title)), got {self.deprecated};"
+                " otherwise a deprecated document that hits an identifier can outrank current-version documents"
             )
 
 
 @dataclass(frozen=True)
 class Breakdown:
-    """六项原始分值（未加权），用于解释与打点。"""
+    """The six raw (unweighted) component scores, used for explanations and metrics."""
 
     rrf_norm: float
     identifier_exact: float
@@ -268,7 +284,7 @@ class ScoredCandidate:
     weights: Weights = field(default_factory=Weights)
 
     def to_dict(self) -> dict[str, object]:
-        """给日志与调试接口用：必须能完整还原这次排序的依据。"""
+        """For logs and the debug endpoint: must fully reconstruct the basis of this ordering."""
         return {
             "chunk_id": self.candidate.chunk_id,
             "path": self.candidate.path,
@@ -281,7 +297,7 @@ class ScoredCandidate:
         }
 
     def to_ranked(self) -> RankedCandidate:
-        """转成三档统一的输出结构，供 pipeline 混合返回。"""
+        """Convert to the unified output structure shared by all three tiers, for the pipeline to mix and return."""
         return RankedCandidate(
             candidate=self.candidate,
             score=self.score,
@@ -292,10 +308,12 @@ class ScoredCandidate:
 
 @dataclass(frozen=True)
 class L3Config:
-    """L3 的运行参数。
+    """L3 runtime parameters.
 
-    候选 40 / 返回 12 是 docs/10 §4.3 的配套调整：没有模型判断精度时用更大的召回面换命中率，
-    代价由上下文预算承担（4.5k token）。这两个数字与权重必须一起改，单独改会破坏取舍。
+    40 candidates / return 12 is the matching adjustment described in docs/10 §4.3: without a model's
+    judgement precision, trade a wider recall surface for hit rate, and pay for it out of the context
+    budget (4.5k tokens). These two numbers and the weights must be changed together; changing one
+    alone breaks the trade-off.
     """
 
     weights: Weights = field(default_factory=Weights)
@@ -305,29 +323,32 @@ class L3Config:
 
     def __post_init__(self) -> None:
         if self.candidate_k < 1:
-            raise ValueError("candidate_k 必须 ≥ 1")
+            raise ValueError("candidate_k must be >= 1")
         if self.return_k < 1:
-            raise ValueError("return_k 必须 ≥ 1")
+            raise ValueError("return_k must be >= 1")
         if self.return_k > self.candidate_k:
-            # 允许，但只在显式配置错误时出现；不静默修正，避免掩盖配置问题
-            raise ValueError("return_k 不得大于 candidate_k")
+            # Allowed, but only reachable through an explicit configuration error; not silently
+            # corrected, so the configuration problem is not masked
+            raise ValueError("return_k must not exceed candidate_k")
 
 
-# --------------------------------------------------------------------------- 重排器
+# --------------------------------------------------------------------------- Reranker
 
 
 class L3Reranker:
-    """结构化先验加权重排。
+    """Structured prior weighted reranking.
 
-    用法::
+    Usage::
 
         reranker = L3Reranker(as_of=index_snapshot_date)
-        results = reranker.rank("ERR_DEPLOY_3308 怎么排查", candidates)
-        results[0].to_dict()   # 事件日志里能直接看出每一项贡献
+        results = reranker.rank("how to debug ERR_DEPLOY_3308", candidates)
+        results[0].to_dict()   # every contribution is directly visible in the event log
 
-    ``as_of`` 是索引快照日，**必须显式传入**，不读系统时钟。新鲜度因此是索引的静态属性：
-    同一份索引在任何时刻、任何机器上重排，结果完全相同。若放开成 ``date.today()``，
-    评测与线上会各算一套分数，「昨天指标好今天崩」将无法定位。
+    ``as_of`` is the index snapshot date and **must be passed explicitly**; the system clock is never
+    read. Freshness is therefore a static property of the index: the same index reranks identically at
+    any time on any machine. If it were relaxed to ``date.today()``, evaluation and production would
+    compute two different score sets, and "the metric was fine yesterday and collapsed today" would be
+    impossible to diagnose.
     """
 
     def __init__(self, as_of: date, config: L3Config | None = None) -> None:
@@ -348,18 +369,19 @@ class L3Reranker:
         candidates: Iterable[Candidate],
         top_k: int | None = None,
     ) -> list[ScoredCandidate]:
-        """对候选池重排并返回前 ``top_k``（默认 ``config.return_k``）条。
+        """Rerank the candidate pool and return the top ``top_k`` (default ``config.return_k``).
 
-        先按 ``rrf_rank`` 截到 ``candidate_k`` 再计分：超出候选池的文档即使标识符命中
-        也不参与排序，这是刻意的——否则 L3 会绕过检索层的候选预算，把上下文撑爆。
+        Candidates are first truncated to ``candidate_k`` by ``rrf_rank`` and only then scored: documents
+        beyond the pool do not take part even if they hit identifiers. That is deliberate -- otherwise L3
+        would bypass the retrieval layer's candidate budget and blow up the context.
         """
         limit = self._config.return_k if top_k is None else top_k
         if limit < 1:
-            raise ValueError("top_k 必须 ≥ 1")
+            raise ValueError("top_k must be >= 1")
 
         query_identifiers = extract_identifiers(query)
         query_terms = _terms(query)
-        # 问的是旧版本时关掉废弃惩罚：此时「旧文档」正是用户要的答案
+        # Disable the deprecation penalty when the query asks about an old version: then the "old doc" is the answer
         penalise_deprecated = not has_legacy_intent(query)
 
         pool = sorted(candidates, key=lambda c: (c.rrf_rank, c.chunk_id))[: self._config.candidate_k]
@@ -383,10 +405,11 @@ class L3Reranker:
                 )
             )
 
-        # 并列时优先上游名次，其次 chunk_id：与候选集顺序无关，保证同一输入同一输出
+        # Ties prefer the upstream rank, then chunk_id: independent of candidate order, so identical
+        # input gives identical output
         scored.sort(key=lambda s: (-round(s.score, 9), s.candidate.rrf_rank, s.candidate.chunk_id))
         return scored[:limit]
 
     def explain(self, query: str, candidates: Iterable[Candidate], top_k: int | None = None) -> list[dict]:
-        """``rank`` 的日志友好版本。"""
+        """Log-friendly version of ``rank``."""
         return [item.to_dict() for item in self.rank(query, candidates, top_k=top_k)]

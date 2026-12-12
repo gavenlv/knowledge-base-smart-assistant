@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""启动 HTTP API 与单文件界面。
+"""Start the HTTP API and the single-file UI.
 
-用法：
+Usage:
     python scripts/serve.py                        # 127.0.0.1:8080
     python scripts/serve.py --port 9000
-    python scripts/serve.py --host 0.0.0.0         # 容器/局域网
-    python scripts/serve.py --search-only          # 不装配回答器（无 Key 的纯检索模式）
+    python scripts/serve.py --host 0.0.0.0         # container/LAN
+    python scripts/serve.py --search-only          # do not assemble the answerer (retrieval-only mode without a key)
 
-启动前需要：
-    python scripts/build_index.py                  # 必需（不需要 Key）
-    python scripts/build_vectors.py                # 可选（启用向量召回时才需要）
+Before starting you need:
+    python scripts/build_index.py                  # required (no key needed)
+    python scripts/build_vectors.py                # optional (only needed when vector recall is enabled)
 
-注意：``store.kind=pg`` 时启动会建表并把索引写入数据库；缺 DSN 或 psycopg 会直接报错退出，
-不会静默退回 JSON（否则「以为写了库，其实写本地文件」）。
+Note: with ``store.kind=pg`` startup creates the tables and writes the index into the database; a
+missing DSN or psycopg exits with a clear error instead of silently falling back to JSON (otherwise
+you would think the database was written while it really went to a local file).
 """
 
 from __future__ import annotations
@@ -32,36 +33,36 @@ from support_assistant.store import StoreUnavailable, build_store  # noqa: E402
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="启动知识库 API 与界面")
-    parser.add_argument("--host", help="监听地址，默认取 api.host")
-    parser.add_argument("--port", type=int, help="监听端口，默认取 api.port")
-    parser.add_argument("--search-only", action="store_true", help="不生成回答，只提供检索")
+    parser = argparse.ArgumentParser(description="start the knowledge base API and UI")
+    parser.add_argument("--host", help="listen address, defaults to api.host")
+    parser.add_argument("--port", type=int, help="listen port, defaults to api.port")
+    parser.add_argument("--search-only", action="store_true", help="do not generate answers, only serve retrieval")
     args = parser.parse_args()
 
     settings = Settings.load()
-    print(f"配置：{settings.source_path or '（未找到配置文件，使用默认值）'}")
+    print(f"configuration: {settings.source_path or '(no config file found, using defaults)'}")
     if settings.secrets.loaded:
         present = settings.secrets.present()
-        marks = " ".join(f"{name}={'有' if ok else '空'}" for name, ok in present.items())
-        print(f"密钥文件：{settings.secrets.source_path}（{marks}）")
+        marks = " ".join(f"{name}={'set' if ok else 'empty'}" for name, ok in present.items())
+        print(f"secrets file: {settings.secrets.source_path} ({marks})")
     else:
-        print("密钥文件：未找到 config/secrets.yaml（可只用环境变量）")
-    print(f"LLM：{settings.llm.model} @ {settings.llm.base_url}   Key：{settings.masked_api_key()}")
+        print("secrets file: config/secrets.yaml not found (environment variables alone are fine)")
+    print(f"LLM: {settings.llm.model} @ {settings.llm.base_url}   Key: {settings.masked_api_key()}")
     print(
-        f"嵌入：{'启用' if settings.embed.active else '未启用'}"
-        + (f"（{settings.embed.model}）" if settings.embed.active else "（检索走三路词法召回）")
+        f"embeddings: {'enabled' if settings.embed.active else 'disabled'}"
+        + (f" ({settings.embed.model})" if settings.embed.active else " (retrieval uses the three lexical recall paths)")
     )
-    print(f"存储：{settings.store.kind}")
+    print(f"store: {settings.store.kind}")
     if settings.jira.configured:
-        projects = ", ".join(settings.jira.projects) or "未配置白名单"
-        print(f"工单：{settings.jira.base_url}  项目：{projects}  配置默认：{'开启' if settings.jira.enabled else '关闭'}")
+        projects = ", ".join(settings.jira.projects) or "no allowlist configured"
+        print(f"tickets: {settings.jira.base_url}  projects: {projects}  config default: {'on' if settings.jira.enabled else 'off'}")
     else:
-        print("工单：未配置（需要 jira.base_url 与 config/secrets.yaml 的 jira.api_token）")
+        print("tickets: not configured (jira.base_url and jira.api_token in config/secrets.yaml are required)")
 
     try:
         store = build_store(settings)
     except StoreUnavailable as exc:
-        print(f"\n存储初始化失败：{exc}")
+        print(f"\nstore initialization failed: {exc}")
         return 2
 
     try:
@@ -76,15 +77,15 @@ def main() -> int:
 
     stats = application.index.stats()
     print(
-        f"索引：{stats['chunks']} chunk / {stats['documents']} 文档   快照日：{stats['as_of']}"
-        f"   向量：{'已加载 ' + str(stats['vector']['dim']) + ' 维' if stats['vector']['indexed'] else '未加载'}"
+        f"index: {stats['chunks']} chunks / {stats['documents']} documents   snapshot date: {stats['as_of']}"
+        f"   vectors: {'loaded, ' + str(stats['vector']['dim']) + ' dims' if stats['vector']['indexed'] else 'not loaded'}"
     )
     if application.answerer is None:
-        print("回答生成：关闭（/v1/ask 将返回 503，仅 /v1/search 可用）")
+        print("answer generation: off (/v1/ask will return 503, only /v1/search is available)")
     if application.jira is not None:
-        mode = "自动回复已开启" if settings.jira.auto_send else "仅生成草稿（人工确认后回复）"
-        state = "已开启" if application.jira.is_enabled else "已关闭"
-        print(f"工单运行状态：{state} · {mode}（界面或 scripts/jira.py on|off 可随时切换）")
+        mode = "auto reply enabled" if settings.jira.auto_send else "drafts only (reply after manual confirmation)"
+        state = "on" if application.jira.is_enabled else "off"
+        print(f"ticket runtime state: {state} / {mode} (toggle anytime in the UI or with scripts/jira.py on|off)")
 
     serve(application, args.host, args.port)
     return 0

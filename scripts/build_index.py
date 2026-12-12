@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""构建本地索引：摄取 → 净化 → 分块 → 落盘。
+"""Build the local index: ingest -> sanitize -> chunk -> persist.
 
-用法：
+Usage:
     python scripts/build_index.py
     python scripts/build_index.py --index data/index/index.json --verbose
 
-不需要 API Key。索引是我们自己产出的，与模型无关。
+No API key needed. The index is produced by us and is independent of any model.
 """
 
 from __future__ import annotations
@@ -24,37 +24,37 @@ from support_assistant.settings import Settings  # noqa: E402
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="摄取语料并生成索引")
-    parser.add_argument("--index", help="索引输出路径，默认取配置 ingest.index_path")
-    parser.add_argument("--verbose", action="store_true", help="打印每个文件的状态")
+    parser = argparse.ArgumentParser(description="ingest the corpus and build the index")
+    parser.add_argument("--index", help="index output path, defaults to ingest.index_path")
+    parser.add_argument("--verbose", action="store_true", help="print the status of every file")
     args = parser.parse_args()
 
     settings = Settings.load()
-    print(f"配置：{settings.source_path or '（未找到配置文件，使用默认值）'}")
+    print(f"configuration: {settings.source_path or '(no config file found, using defaults)'}")
 
     result = ingest_all(settings.ingest)
     target = Path(args.index) if args.index else settings.ingest.index_path
     write_index(result, target)
 
     counts = summarise(result)
-    print(f"文档：{len(result.documents)} 篇   分块：{counts.pop('chunks')} 个   快照日：{result.as_of}")
+    print(f"documents: {len(result.documents)}   chunks: {counts.pop('chunks')}   snapshot date: {result.as_of}")
     for state, count in sorted(counts.items()):
         print(f"  {state:<16} {count}")
 
     if args.verbose:
-        print("\n非 indexed 的文件：")
+        print("\nfiles not in indexed state:")
         for doc in result.documents:
             if doc.state != "indexed":
                 print(f"  [{doc.state}] {doc.path}")
                 print(f"      signals={list(doc.signals)} flags={list(doc.flags)} fidelity={doc.fidelity:.2f}")
                 if doc.reason:
                     print(f"      {doc.reason}")
-        print("\n已隔离内容所在文件：")
+        print("\nfiles containing quarantined content:")
         for doc in result.documents:
             if doc.quarantined_blocks:
-                print(f"  {doc.path}: {doc.quarantined_blocks} 块")
+                print(f"  {doc.path}: {doc.quarantined_blocks} blocks")
 
-    print(f"\n索引已写入：{target}")
+    print(f"\nindex written to: {target}")
     return 0
 
 

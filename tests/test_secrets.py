@@ -1,12 +1,15 @@
-"""密钥集中管理测试。
+"""Centralised secret management tests.
 
-用户要求：**所有 API Key 只放在一个文件**，启动时加载，且该文件必须被 .gitignore 忽略。
+User requirement: **all API keys live in one file**, loaded at startup, and that file must be
+ignored by .gitignore.
 
-这里锁定四件事：
-1. 一个文件同时供 LLM / 嵌入 / rerank 使用，不需要三处重复填；
-2. 优先级是「环境变量 > secrets 文件 > settings 文件」，CI 与临时排查仍可覆盖；
-3. 文件缺失不报错（可以纯环境变量运行），但格式错误必须启动即失败；
-4. 模板文件可提交且值为空，真实文件在 .gitignore 里。
+Four things are locked down here:
+1. one file serves LLM / embeddings / rerank at once, no need to fill in three places;
+2. precedence is "environment variable > secrets file > settings file", so CI and ad-hoc debugging
+   can still override;
+3. a missing file is not an error (you can run on environment variables alone), but a malformed
+   file must fail at startup;
+4. the template file is committable with empty values, and the real file is in .gitignore.
 """
 
 from __future__ import annotations
@@ -31,7 +34,8 @@ RELEVANT_ENV = ("LLM_API_KEY", "DEEPSEEK_API_KEY", "EMBED_API_KEY", "RERANK_API_
 
 @contextmanager
 def isolated_env(**values: str):
-    """清掉所有相关环境变量后再按需设置，避免本机 Key 干扰断言。"""
+    """Clear all relevant environment variables first, then set them as needed, so keys on this
+    machine cannot interfere with the assertions."""
     previous = {name: os.environ.pop(name, None) for name in RELEVANT_ENV}
     os.environ.update({name: value for name, value in values.items() if value is not None})
     try:
@@ -98,7 +102,7 @@ class SecretsTest(unittest.TestCase):
 
         self.assertTrue(settings.secrets.loaded)
         self.assertEqual(settings.secrets.source_path, self.secrets_path)
-        # secrets 覆盖 settings 里遗留的旧值
+        # secrets override the legacy values left in settings
         self.assertEqual(settings.api_key, "secret-llm")
         self.assertEqual(settings.embed.resolved_api_key(), "secret-embed")
         endpoint = settings.rerank_l1.to_endpoint_config()
@@ -132,7 +136,8 @@ class SecretsTest(unittest.TestCase):
             RERANK_API_KEY="env-rerank",
         ):
             settings = self.load()
-            # 解析是懒执行的（每次取值都看环境变量），因此必须在环境仍然生效时读取
+            # Resolution is lazy (the environment is inspected on every read), so the values must be
+            # read while the environment is still in effect
             api_key = settings.api_key
             embed_key = settings.embed.resolved_api_key()
             endpoint = settings.rerank_l1.to_endpoint_config()
@@ -162,25 +167,25 @@ class SecretsTest(unittest.TestCase):
         with isolated_env(SA_SECRETS=str(self.secrets_path)):
             with self.assertRaises(ValueError) as context:
                 self.load()
-        # 报错只给路径与错误类型，不回显文件内容（可能含密钥）
-        self.assertIn("密钥文件", str(context.exception))
+        # The error only reports the path and the error type, never the file content (it may hold keys)
+        self.assertIn("secrets file must be a YAML mapping", str(context.exception))
         self.assertNotIn("这不是映射", str(context.exception))
 
 
 class SecretsTemplateTest(unittest.TestCase):
     def test_example_template_is_committable_and_empty(self) -> None:
         template = ROOT / "config" / "secrets.example.yaml"
-        self.assertTrue(template.exists(), "必须提供可提交的密钥模板")
+        self.assertTrue(template.exists(), "a committable secrets template must be provided")
         payload = yaml.safe_load(template.read_text(encoding="utf-8"))
         self.assertIsInstance(payload, dict)
         for section in ("llm", "embed", "rerank"):
-            self.assertEqual(payload[section]["api_key"], "", f"{section}.api_key 必须留空")
+            self.assertEqual(payload[section]["api_key"], "", f"{section}.api_key must be left empty")
 
     def test_gitignore_covers_runtime_secrets(self) -> None:
         ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
         self.assertIn("config/secrets.yaml", ignored)
         self.assertIn("config/secrets.*.yaml", ignored)
-        # 模板必须被显式放行，否则新人拿不到初始化说明
+        # The template must be explicitly allowed, otherwise newcomers get no setup instructions
         self.assertIn("!config/secrets.example.yaml", ignored)
 
 

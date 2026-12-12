@@ -1,8 +1,9 @@
-"""JSON 存储（零依赖，默认实现）。
+"""JSON storage (zero dependencies, the default implementation).
 
-索引与摄取产物是同一份文件：``data/index/index.json`` 已经由 ``scripts/build_index.py``
-写好，再复制一份只会引入「两份不一致」的问题。审计事件用 JSONL 追加：
-流式写入不需要读全文件，出问题时可以直接 ``tail``。
+The index and the ingestion artifact are the same file: ``data/index/index.json`` is already written by
+``scripts/build_index.py``, and copying it would only introduce "two copies out of sync" problems. Audit
+events are appended as JSONL: streaming writes need no full-file read, and when something goes wrong you
+can just ``tail`` the file.
 """
 
 from __future__ import annotations
@@ -23,11 +24,11 @@ class JsonStore:
         self.index_path = Path(index_path) if index_path else self.root / "index.json"
         self.events_path = self.root / "retrieval_events.jsonl"
         self.feedback_path = self.root / "feedback.jsonl"
-        # ThreadingHTTPServer 下每个请求一个线程；JSONL 追加必须串行化，
-        # 否则并发写入会产生交错的半行，事后无法解析
+        # ThreadingHTTPServer gives each request its own thread; JSONL appends must be serialised,
+        # otherwise concurrent writes interleave half-lines that can never be parsed afterwards
         self._lock = threading.Lock()
 
-    # ------------------------------------------------------------------ 索引
+    # ------------------------------------------------------------------ Index
 
     def load_index(self) -> dict[str, Any] | None:
         if not self.index_path.exists():
@@ -35,10 +36,10 @@ class JsonStore:
         return json.loads(self.index_path.read_text(encoding="utf-8"))
 
     def save_index(self, payload: Mapping[str, Any]) -> None:
-        """原子替换：先写临时文件再 ``os.replace``。
+        """Atomic replacement: write a temporary file first, then ``os.replace``.
 
-        直接覆盖时进程崩溃会留下半截 JSON，下次启动读索引直接失败——
-        而这发生在服务启动路径上，代价是一整个实例起不来。
+        Overwriting in place means a process crash leaves half a JSON file and the next startup fails
+        to read the index -- and that happens on the service startup path, costing an entire instance.
         """
         self.index_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.index_path.with_suffix(self.index_path.suffix + ".tmp")
@@ -55,7 +56,7 @@ class JsonStore:
         payload = self.load_index() or {}
         return len(payload.get("documents") or [])
 
-    # ------------------------------------------------------------------ 审计
+    # ------------------------------------------------------------------ Audit
 
     def record_search(self, event: Mapping[str, Any]) -> None:
         self._append(self.events_path, event)
@@ -70,4 +71,4 @@ class JsonStore:
                 handle.write(line + "\n")
 
     def close(self) -> None:
-        """无连接可关；保留方法是为了与 PgStore 的实现保持同一接口。"""
+        """No connection to close; the method is kept so the interface matches PgStore."""

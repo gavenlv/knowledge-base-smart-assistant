@@ -1,10 +1,13 @@
-"""Jira 工单 API 全链路测试（真实 HTTP + 假 Jira + 文件队列）。
+"""End-to-end test of the Jira ticket API (real HTTP + fake Jira + file queue).
 
-覆盖用户要求的两种模式：
-- **草稿 + 人工确认**：同步只生成草稿，不碰 Jira 评论；确认后才发；
-- **自动回复**：默认关闭，开启后仍要求项目白名单与草稿门禁同时成立。
+Covers the two modes the user asked for:
+- **draft + human confirmation**: sync only creates drafts and never touches Jira comments; the
+  comment is posted only after confirmation;
+- **automatic reply**: off by default; when enabled it still requires both the project allowlist
+  and the draft gates to hold.
 
-同时验证失败语义：评论失败时草稿保持 draft 可重试，而不是被标成已发送。
+It also verifies the failure semantics: when commenting fails the draft stays ``draft`` and can be
+retried, instead of being marked as sent.
 """
 
 from __future__ import annotations
@@ -67,7 +70,7 @@ class StubAnswerer:
 
 
 class _JiraHarness:
-    """共享装配（不是 TestCase，避免基类本身被当成一组测试重复执行）。"""
+    """Shared assembly (not a TestCase, so the base class itself is not executed again as a test group)."""
 
     auto_send = False
 
@@ -92,6 +95,7 @@ class _JiraHarness:
             projects=("SUP",),
             auto_send=cls.auto_send,
             queue_path=cls.queue_path,
+            state_path=Path(cls.tmp.name) / "state.json",
             min_citations=1,
         )
         cls.settings = replace(
@@ -141,7 +145,7 @@ class _JiraHarness:
         self.fake.comment_status = 201
         self.addCleanup(setattr, self.fake, "comment_status", 201)
 
-    # ------------------------------------------------------------------ 工具
+    # ------------------------------------------------------------------ helpers
 
     def call(self, path: str, method: str = "GET", body: object | None = None) -> tuple[int, dict]:
         data = None
@@ -169,7 +173,7 @@ class _JiraHarness:
         self.assertEqual(code, 200, payload)
         return payload["drafts"]
 
-    # ------------------------------------------------------------------ 用例
+    # ------------------------------------------------------------------ cases
 
     def test_health_reports_jira_state(self) -> None:
         code, payload = self.call("/healthz")
@@ -215,9 +219,9 @@ class _JiraHarness:
         self.assertEqual(len(bodies), 1)
         self.assertIn(MANUAL_HEADER, bodies[0])
         self.assertIn(f"<!-- support-assistant:{draft['id']} -->", bodies[0])
-        self.assertIn("参考资料", bodies[0])
+        self.assertIn("References:", bodies[0])
 
-        # 不能重复评论
+        # The comment must not be posted twice
         code, _ = self.call(f"/v1/jira/drafts/{draft['id']}/confirm", "POST", {"confirm": True})
         self.assertEqual(code, 409)
 
@@ -257,7 +261,7 @@ class _JiraHarness:
 
     def test_auto_send_cannot_bypass_master_switch(self) -> None:
         if self.auto_send:
-            self.skipTest("自动发送已启用，本用例只验证关闭路径")
+            self.skipTest("automatic sending is enabled; this case only covers the disabled path")
         summary = self.sync({"jql": "project = SUP", "auto_send": True})
         self.assertEqual(summary["sent"], 0)
         self.assertEqual(self.fake.comments, {})
@@ -278,13 +282,13 @@ class _JiraHarness:
 
 
 class JiraDraftFlowTest(_JiraHarness, unittest.TestCase):
-    """默认模式：只生成草稿，人工确认后回复。"""
+    """Default mode: only create drafts, reply after human confirmation."""
 
     auto_send = False
 
 
 class JiraAutoSendTest(_JiraHarness, unittest.TestCase):
-    """显式开启 auto_send 后的自动回复路径。"""
+    """The automatic reply path once ``auto_send`` is explicitly enabled."""
 
     auto_send = True
 

@@ -1,8 +1,9 @@
-"""L1 重排：专用 cross-encoder reranker。
+"""L1 rerank: a dedicated cross-encoder reranker.
 
-它是三档里唯一「真正在算相关性」的实现：query 与 passage 拼在一起过一遍模型，
-精度最高、延迟最低（docs/10 §4.1）。但它依赖网关暴露 rerank 端点——大概率不存在，
-所以这一档必须能被探测跳过，而不是被假设存在。
+It is the only implementation among the three tiers that genuinely scores relevance: query and
+passage go through the model together, giving the best precision and lowest latency (docs/10 §4.1).
+But it depends on the gateway exposing a rerank endpoint -- most likely it does not, so this tier
+must be skippable by probing rather than assumed to exist.
 """
 
 from __future__ import annotations
@@ -19,23 +20,23 @@ DEFAULT_MAX_CHARS = 1200
 
 @dataclass(frozen=True)
 class CrossEncoderConfig:
-    """L1 的运行参数。``candidate_k`` 与提示词型重排不同：cross-encoder 按对计费，候选越多越贵。"""
+    """L1 runtime parameters. ``candidate_k`` differs from prompt-based reranking: a cross-encoder bills per pair, so more candidates cost more."""
 
     candidate_k: int = 30
     max_chars: int = DEFAULT_MAX_CHARS
 
     def __post_init__(self) -> None:
         if self.candidate_k < 1:
-            raise ValueError("candidate_k 必须 ≥ 1")
+            raise ValueError("candidate_k must be >= 1")
         if self.max_chars < 50:
-            raise ValueError("max_chars 过小：截断到 50 字符以下会让相关性判断失真")
+            raise ValueError("max_chars too small: truncating below 50 characters distorts relevance judgement")
 
 
 class CrossEncoderReranker:
-    """调用 ``/rerank`` 端点。
+    """Calls the ``/rerank`` endpoint.
 
-    端点不存在、超时、返回结构不符，一律抛 ``RerankUnavailable``——这是降级信号，
-    不是错误。上层据此切到 L2/L3，用户侧无感。
+    A missing endpoint, a timeout, or an unexpected response shape all raise ``RerankUnavailable``
+    -- that is a degradation signal, not an error. The caller switches to L2/L3 invisibly to users.
     """
 
     def __init__(
@@ -68,18 +69,18 @@ class CrossEncoderReranker:
                 self._config.timeout_s,
             )
         except LLMTimeout as exc:
-            raise RerankUnavailable(f"rerank 超时（{self._config.timeout_s}s）：{exc}") from exc
+            raise RerankUnavailable(f"rerank timed out ({self._config.timeout_s}s): {exc}") from exc
         except LLMError as exc:
-            raise RerankUnavailable(f"rerank 端点不可用：{exc}") from exc
+            raise RerankUnavailable(f"rerank endpoint unavailable: {exc}") from exc
 
         scored = self._parse(data, len(pool))
         return self._to_ranked(pool, scored)
 
     def _parse(self, data: Mapping[str, Any], pool_size: int) -> list[tuple[int, float]]:
-        """解析两种常见响应形状，并按配置的分数方向统一成「越大越相关」。"""
+        """Parse the two common response shapes and normalise to "higher is more relevant" per the configured direction."""
         raw = data.get("results") or data.get("data")
         if not isinstance(raw, list) or not raw:
-            raise RerankUnavailable(f"rerank 响应缺少 results：{str(data)[:200]}")
+            raise RerankUnavailable(f"rerank response is missing results: {str(data)[:200]}")
 
         pairs: list[tuple[int, float]] = []
         for item in raw:
@@ -97,7 +98,7 @@ class CrossEncoderReranker:
             pairs.append((index, float(score)))
 
         if not pairs:
-            raise RerankUnavailable("rerank 响应中没有可用的 (index, score) 对")
+            raise RerankUnavailable("rerank response contains no usable (index, score) pairs")
 
         if self._config.score_direction == "lower":
             pairs = [(i, -s) for i, s in pairs]
@@ -105,10 +106,10 @@ class CrossEncoderReranker:
 
     @staticmethod
     def _to_ranked(pool: list[Candidate], scored: list[tuple[int, float]]) -> list[RankedCandidate]:
-        """归一化到 [0,1] 后按分数排序，未被端点返回的候选排在最后。
+        """Normalise to [0,1] and sort by score; candidates the endpoint did not return go last.
 
-        未返回不等于不相关：端点可能只回 top_n 条。把它们丢掉会让 L3 的兜底结果凭空消失，
-        因此保留但置底。
+        Not returned is not the same as irrelevant: the endpoint may only return top_n. Dropping
+        them would make L3's fallback result vanish into thin air, so they are kept but ranked last.
         """
         values = [s for _, s in scored]
         low, high = min(values), max(values)

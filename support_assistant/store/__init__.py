@@ -1,18 +1,20 @@
-"""存储层：把「索引快照 + 审计事件」从检索代码里分出来。
+"""Storage layer: keep "index snapshots + audit events" out of the retrieval code.
 
-两个实现，同一个接口：
+Two implementations, one interface:
 
-| 实现 | 依赖 | 适用 | 数据位置 |
+| Implementation | Dependency | Fit | Data location |
 |---|---|---|---|
-| ``JsonStore`` | 标准库 | 本地、CI、单实例 | ``data/store/*.jsonl`` + ``data/index/index.json`` |
-| ``PgStore`` | ``psycopg``（可选） | 多实例、需要 SQL 查询与长期留痕 | PostgreSQL（``schema.sql``） |
+| ``JsonStore`` | Standard library | Local, CI, single instance | ``data/store/*.jsonl`` + ``data/index/index.json`` |
+| ``PgStore`` | ``psycopg`` (optional) | Multiple instances, SQL querying and long-term audit trail needed | PostgreSQL (``schema.sql``) |
 
-为什么默认 JSON 而不是「先上 PG」：依赖预算是这个项目的硬约束（docs/03），
-本地与回归测试不应该为了跑通一次检索而先起一个数据库。接口一致意味着切换到 PG
-只改 ``store.kind`` 一个配置项，检索代码零改动。
+Why JSON by default rather than "PG from the start": the dependency budget is a hard constraint of
+this project (docs/03), and local plus regression tests should not need a database running just to
+perform one retrieval. Because the interface is identical, switching to PG changes only the
+``store.kind`` setting, with zero changes to retrieval code.
 
-PG 驱动缺失时**明确报错**而不是悄悄退回 JSON：生产上「以为写了库、其实写在本地文件」
-是比启动失败严重得多的故障。
+When the PG driver is missing we **fail loudly** instead of quietly falling back to JSON: in
+production, "thought it was writing to the database but actually wrote to a local file" is a far
+worse failure than failing to start.
 """
 
 from __future__ import annotations
@@ -23,9 +25,10 @@ from ..settings import Settings
 
 
 class StoreUnavailable(RuntimeError):
-    """存储后端不可用（缺驱动、缺 DSN、schema 执行失败）。
+    """The storage backend is unavailable (missing driver, missing DSN, schema execution failed).
 
-    与检索的降级不同：检索可以没有向量，但审计留痕不能假装成功。
+    Unlike retrieval degradation: retrieval can live without vectors, but audit records must never
+    pretend to have succeeded.
     """
 
 
@@ -55,8 +58,8 @@ class Store(Protocol):
         ...
 
 
-# 放在 StoreUnavailable 之后导入：pg_store 需要 ``from . import StoreUnavailable``，
-# 若先导入子模块，这里定义的异常还没绑定到模块上。
+# Imported after StoreUnavailable: pg_store needs ``from . import StoreUnavailable``, and if the
+# submodule were imported first, the exception defined here would not yet be bound on the module.
 from .json_store import JsonStore  # noqa: E402
 from .pg_store import PgStore  # noqa: E402
 
@@ -67,7 +70,7 @@ def build_store(settings: Settings) -> Store:
         return JsonStore(settings.store.root, index_path=settings.ingest.index_path)
     if kind == "pg":
         return PgStore(settings.store.dsn, schema_path=settings.store.schema_path)
-    raise StoreUnavailable(f"未知 store.kind：{settings.store.kind!r}（可选 json / pg）")
+    raise StoreUnavailable(f"unknown store.kind: {settings.store.kind!r} (expected json / pg)")
 
 
 __all__ = ["JsonStore", "PgStore", "Store", "StoreUnavailable", "build_store"]

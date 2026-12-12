@@ -1,11 +1,14 @@
-"""工单处理服务：同步工单、生成草稿、按人工确认发送。
+"""Ticket handling service: sync tickets, generate drafts, send after human confirmation.
 
-自动发送与人工确认走同一条 ``send`` 路径，区别只在于：
-- 自动路径在同步时调用，且必须同时满足「配置总开关 + 草稿门禁」；
-- 人工路径必须由 API/CLI 显式确认（API 还要求请求体 ``confirm=true``）。
+Automatic sending and manual confirmation go through the same ``send`` path; the only differences are:
+- the automatic path is invoked during sync and must satisfy both the global configuration switch and
+  the draft gates;
+- the manual path must be explicitly confirmed through the API/CLI (the API also requires
+  ``confirm=true`` in the request body).
 
-失败语义：调用 Jira 发评论失败时**不把草稿标成 sent**，而是保留 draft 并写入 error。
-工单回复不是幂等的，宁可让操作者重试（可能重复一次），也不能把「没发出去」记成「已发」。
+Failure semantics: when posting the Jira comment fails, the draft is **not** marked as sent; it stays
+in draft with the error recorded. Ticket replies are not idempotent, so letting the operator retry
+(possibly duplicating once) is preferable to recording "not sent" as "sent".
 """
 
 from __future__ import annotations
@@ -26,11 +29,11 @@ from .triage import Draft, TicketTriager
 
 
 class JiraUnavailable(RuntimeError):
-    """工单功能未启用或配置不完整。"""
+    """The ticket feature is not enabled or its configuration is incomplete."""
 
 
 class JiraDisabled(JiraUnavailable):
-    """配置齐全但运行期开关是关闭状态（可由界面/接口 toggle 打开）。"""
+    """Configuration is complete but the runtime switch is off (it can be turned on from the UI or API)."""
 
 
 def _now() -> str:
@@ -38,7 +41,8 @@ def _now() -> str:
 
 
 def _read_state(path: Path) -> dict[str, Any]:
-    """读运行期开关；文件损坏按「没有持久化状态」处理，退回配置值而不是启动失败。"""
+    """Read the runtime switch; a corrupt file is treated as "no persisted state" and the code falls
+    back to the configured value instead of failing at startup."""
     try:
         payload = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     except (OSError, ValueError):
@@ -73,20 +77,22 @@ class JiraService:
         self._enabled = bool(enabled)
         self._lock = threading.Lock()
 
-    # ------------------------------------------------------------------ 开关
+    # ------------------------------------------------------------------ switch
 
     @property
     def is_enabled(self) -> bool:
         return self._enabled
 
     def set_enabled(self, enabled: bool) -> bool:
-        """运行期开关：关闭后所有工单接口都返回 503，不会再有工单被读取或回复。"""
+        """Runtime switch: once off, every ticket endpoint returns 503 and no ticket is read or
+        replied to."""
         with self._lock:
             self._enabled = bool(enabled)
             try:
                 _write_state(self.settings.state_path, self._enabled)
             except OSError as exc:
-                # 落盘失败不回滚内存状态：本次进程内仍然生效，只是重启后回到配置值
+                # A failed write does not roll back the in-memory state: it still applies to this
+                # process and only reverts to the configured value after a restart
                 self.queue.record_event(
                     {"event": "jira.state_write_failed", "enabled": self._enabled, "error": str(exc)[:200]}
                 )
@@ -95,9 +101,9 @@ class JiraService:
 
     def _ensure_enabled(self) -> None:
         if not self._enabled:
-            raise JiraDisabled("工单系统已关闭：在界面打开开关，或运行 python scripts/jira.py on")
+            raise JiraDisabled("ticket system is off: enable the switch in the UI, or run python scripts/jira.py on")
 
-    # ------------------------------------------------------------------ 同步
+    # ------------------------------------------------------------------ sync
 
     def sync(
         self,
@@ -110,7 +116,7 @@ class JiraService:
         self._ensure_enabled()
         effective_jql = (jql or self.settings.resolved_jql()).strip()
         if not effective_jql:
-            raise JiraUnavailable("未配置 jira.jql 或 jira.projects，无法同步工单")
+            raise JiraUnavailable("jira.jql or jira.projects is not configured, cannot sync tickets")
 
         max_results = self.settings.max_results if limit is None else max(1, min(limit, 100))
         issues = self.client.search_issues(effective_jql, max_results=max_results)
@@ -132,7 +138,7 @@ class JiraService:
 
             try:
                 draft = self.triager.draft(issue, tenant_id=tenant_id)
-            except Exception as exc:  # noqa: BLE001 - 单张工单失败不应中断整批同步
+            except Exception as exc:  # noqa: BLE001 - one failing ticket must not abort the whole sync batch
                 failed.append({"issue": issue.key, "reason": f"{type(exc).__name__}: {exc}"})
                 self.queue.record_event({"event": "jira.draft_failed", "issue": issue.key, "error": str(exc)[:300]})
                 continue
@@ -140,7 +146,8 @@ class JiraService:
             self.queue.add(draft)
             created.append(draft.id)
 
-            # 自动发送需要「配置总开关 + 草稿自身门禁」同时成立；两者都默认关闭/不通过
+            # Automatic sending needs both the global configuration switch and the draft's own gates;
+            # both are off/not passing by default
             if auto_send and self.settings.auto_send and draft.auto_send:
                 try:
                     self.send(draft.id, mode="auto")
@@ -169,24 +176,25 @@ class JiraService:
         )
         return summary
 
-    # ------------------------------------------------------------------ 人工操作
+    # ------------------------------------------------------------------ manual operations
 
     def send(self, draft_id: str, *, mode: str = "manual") -> Draft:
         self._ensure_enabled()
         if mode not in {"auto", "manual"}:
-            raise ValueError("mode 只能是 auto 或 manual")
+            raise ValueError("mode must be auto or manual")
 
         draft = self.queue.get(draft_id)
         if draft is None:
-            raise KeyError(f"草稿不存在：{draft_id}")
+            raise KeyError(f"draft not found: {draft_id}")
         if draft.status != "draft":
-            raise ValueError(f"草稿当前状态为 {draft.status}，不能再次发送")
+            raise ValueError(f"draft status is {draft.status}, it cannot be sent again")
 
         comment = draft.comment(mode)
         try:
             self.client.add_comment(draft.issue_key, comment)
         except JiraError as exc:
-            # 保留 draft 状态并记录原因：失败可重试，且不会出现「标了已发其实没发」
+            # Keep the draft status and record the reason: the failure can be retried, and "marked as
+            # sent but never sent" cannot happen
             self.queue.update(draft_id, error=str(exc)[:500])
             self.queue.record_event(
                 {"event": "jira.send_failed", "draft": draft_id, "issue": draft.issue_key, "error": str(exc)[:300]}
@@ -198,7 +206,8 @@ class JiraService:
             try:
                 self.client.add_label(draft.issue_key, self.settings.mark_label)
             except JiraError as exc:
-                # 评论已经发出，打标签失败不能反过来让调用方以为回复失败
+                # The comment has already been posted, so a failed label update must not make the
+                # caller believe the reply failed
                 label_error = str(exc)[:200]
                 self.queue.record_event(
                     {"event": "jira.label_failed", "issue": draft.issue_key, "label": self.settings.mark_label}
@@ -220,9 +229,9 @@ class JiraService:
         self._ensure_enabled()
         draft = self.queue.get(draft_id)
         if draft is None:
-            raise KeyError(f"草稿不存在：{draft_id}")
+            raise KeyError(f"draft not found: {draft_id}")
         if draft.status == "sent":
-            raise ValueError("已发送的草稿不能撤销")
+            raise ValueError("a sent draft cannot be revoked")
 
         updated = self.queue.update(draft_id, status="rejected", error=reason[:500])
         self.queue.record_event({"event": "jira.rejected", "draft": draft_id, "issue": draft.issue_key})
@@ -238,10 +247,12 @@ def build_jira_service(
     searcher: SearchService,
     answerer: Answerer | None,
 ) -> JiraService | None:
-    """按配置装配；凭据不全时返回 None，调用方用 503 明确告知，而不是假装成功。
+    """Assemble from configuration; returns None when credentials are incomplete, so the caller can
+    report 503 explicitly instead of pretending success.
 
-    凭据齐全时总会装配，初始开关取「持久化状态 > 配置 jira.enabled」：这样界面可以在
-    不改配置文件、不重启进程的前提下打开/关闭工单系统。
+    When credentials are complete it always assembles, and the initial switch comes from
+    "persisted state > configured jira.enabled": that lets the UI turn the ticket system on and off
+    without editing config files or restarting the process.
     """
     if not settings.jira.configured:
         return None

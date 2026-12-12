@@ -1,11 +1,13 @@
-"""向量召回测试：有向量与没有向量两条路都要成立（docs/06 §3、docs/10 §2.3/§3）。
+"""Vector recall tests: both the with-vector and without-vector paths must hold (docs/06 §3, docs/10 §2.3/§3).
 
-分两层验证：
+Verified at two levels:
 
-1. **机制层**（合成小语料 + 桩嵌入）：只有向量路能把「词面不重合但同义」的段落捞出来；
-   关掉向量路就捞不到——这证明第四路真的在工作，而不是被前三路顺带命中；
-2. **回归层**（真实语料 + 假网关哈希向量）：开启向量路后，黄金集里的标识符召回与版本规则
-   必须仍然成立。第四路只能是补充，不能稀释「贴错误码必须命中」这条底线。
+1. **Mechanics layer** (synthetic small corpus + stub embedder): only the vector path can surface a
+   passage that is synonymous but shares no words; with the vector path off it cannot be found --
+   which proves the fourth path really works instead of being hit incidentally by the other three;
+2. **Regression layer** (real corpus + fake-gateway hashed vectors): with the vector path enabled,
+   identifier recall and version rules in the golden set must still hold. The fourth path may only
+   complement, never dilute the floor of "pasting an error code must hit".
 """
 
 from __future__ import annotations
@@ -63,10 +65,11 @@ SYNTHETIC = [
 
 
 class SynonymEmbedder:
-    """桩嵌入：把同义词映射到同一概念轴。
+    """Stub embedder: map synonyms onto the same concept axis.
 
-    真实模型能做的「白名单 ≈ 允许清单」在这里用一张小表模拟。它只服务测试目的：
-    验证融合公式确实把向量名次算进去了，而不是评价向量质量。
+    What a real model does for "白名单 ≈ 允许清单" is simulated here with a small table. It serves the
+    test only: it verifies that the fusion formula really counts the vector rank in, not that the
+    vectors are any good.
     """
 
     model = "stub-embed-v1"
@@ -85,7 +88,7 @@ class SynonymEmbedder:
         for index, group in enumerate(self.GROUPS):
             vector[index] = float(sum(lowered.count(word) for word in group))
         if not any(vector):
-            return [0.0] * len(self.GROUPS)  # 无关文本给零向量，避免余弦为 0 时被当成弱相关
+            return [0.0] * len(self.GROUPS)  # unrelated text gets a zero vector, so cosine 0 is not read as weak relevance
         return normalize(vector)
 
 
@@ -114,7 +117,8 @@ class VectorRecallMechanicsTest(unittest.TestCase):
         query = "出站白名单怎么配"
         query_vector = self.embedder.embed([query])[0]
 
-        # 前提：词法三路确实捞不到这篇文档（否则本测试证明不了向量路的作用）
+        # Precondition: the three lexical paths really cannot find this document (otherwise the test
+        # proves nothing about the vector path)
         lexical = self.index.recall(query, limit=10, use_vector=False)
         self.assertNotIn("docs/network/egress.mdx", [candidate.path for candidate in lexical])
 
@@ -132,7 +136,7 @@ class VectorRecallMechanicsTest(unittest.TestCase):
             model = SynonymEmbedder.model
 
             def embed(self, texts):
-                return [[1.0, 0.0, 0.0, 0.0, 0.0] for _ in texts]  # 5 维 vs 索引 3 维
+                return [[1.0, 0.0, 0.0, 0.0, 0.0] for _ in texts]  # 5 dims vs 3 in the index
 
         outcome, info = self.service(embedder=WrongDim()).search_with_meta("出站白名单怎么配")
         self.assertEqual(info["state"], "index_mismatch")
@@ -145,10 +149,11 @@ class VectorRecallMechanicsTest(unittest.TestCase):
 
         outcome, info = self.service(embedder=OtherModel()).search_with_meta("出站白名单怎么配")
         self.assertEqual(info["state"], "index_mismatch")
-        self.assertIn("模型", info["detail"])
+        self.assertIn("index model", info["detail"])
+        self.assertIn("another-embed", info["detail"])
 
     def test_missing_index_reports_no_index(self) -> None:
-        index = SearchIndex(SYNTHETIC, AS_OF)  # 无向量
+        index = SearchIndex(SYNTHETIC, AS_OF)  # no vectors
         _, info = self.service(index=index).search_with_meta("出站白名单怎么配")
         self.assertEqual(info["state"], "no_index")
         self.assertIn("retrieval.vector_skipped", [name for name, _ in self.events])
@@ -199,7 +204,7 @@ class VectorRecallMechanicsTest(unittest.TestCase):
 
 
 class VectorRecallRegressionTest(unittest.TestCase):
-    """开启向量路后，黄金集里的标识符召回必须仍然成立。"""
+    """Identifier recall from the golden set must still hold with the vector path enabled."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -207,7 +212,8 @@ class VectorRecallRegressionTest(unittest.TestCase):
         cls.expectations = yaml.safe_load(EXPECTATIONS_PATH.read_text(encoding="utf-8"))
         cls.ingest = ingest_all(IngestSettings())
         chunks = cls.ingest.to_json()["chunks"]
-        # 用真实 HTTP 假网关生成向量：同时验证客户端、落盘结构与检索的接缝
+        # Generate vectors through a real HTTP fake gateway: this also verifies the seam between the
+        # client, the on-disk structure and retrieval
         client = EmbeddingClient(
             EmbeddingConfig(
                 model="hash-embed",

@@ -1,6 +1,7 @@
-"""support-assistant：多租户 PaaS 平台的智能支持子应用。
+"""support-assistant: the intelligent support sub-application of the multi-tenant PaaS platform.
 
-当前只有检索侧的重排实现（L3），其余模块按 docs/09 §2 的顺序逐步补齐。
+Currently only the retrieval-side reranking implementation (L3) exists; the remaining modules
+are filled in step by step following the order in docs/09 §2.
 """
 
 __version__ = "0.1.0"

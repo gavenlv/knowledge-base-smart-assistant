@@ -1,14 +1,16 @@
-"""HTTP API 测试（docs/04 §6 契约、docs/07 安全边界）。
+"""HTTP API tests (docs/04 §6 contract, docs/07 security boundary).
 
-全部走真实 HTTP：起一个监听随机端口的服务，再用标准库客户端请求。
-这样能覆盖 URL 拼接、请求头、状态码、Content-Length 与错误体这些「mock 掉就测不到」
-的部分——它们出错时通常表现为前端一直转圈，而不是测试变红。
+Everything goes over real HTTP: a server listens on a random port and the standard-library client
+sends the requests. That covers URL joining, headers, status codes, Content-Length and error bodies
+-- the parts a mock cannot reach, which normally show up as a front end spinning forever instead of
+a red test.
 
-断言重点：
-- 无 Key 时 ``/v1/ask`` 必须 503，而不是返回一段「模型调用失败」的假回答；
-- 租户只认请求头，请求体里的 tenant_id 必须被忽略（越权入口）；
-- 请求体、query、top_k 都有上限，且错误码稳定；
-- 响应里绝不出现 API Key 片段。
+Assertion focus:
+- without a key ``/v1/ask`` must return 503 instead of a fake "model call failed" answer;
+- the tenant comes from the request header only; a tenant_id in the body must be ignored (a
+  privilege-escalation entry point);
+- request body, query and top_k all have limits, and the error codes are stable;
+- responses never contain a fragment of the API key.
 """
 
 from __future__ import annotations
@@ -124,7 +126,7 @@ class ReadOnlyApiTest(_Harness):
         cls.stop_server()
         super().tearDownClass()
 
-    # ------------------------------------------------------------------ 健康检查
+    # ------------------------------------------------------------------ health check
 
     def test_healthz_reports_state_without_secrets(self) -> None:
         status, payload, _ = self.call("/healthz")
@@ -137,7 +139,7 @@ class ReadOnlyApiTest(_Harness):
         self.assertEqual(payload["store"]["kind"], "json")
         self.assertNotIn("sk-", json.dumps(payload))
 
-    # ------------------------------------------------------------------ 检索
+    # ------------------------------------------------------------------ retrieval
 
     def test_search_returns_contract_shape(self) -> None:
         status, payload, headers = self.call("/v1/search", "POST", {"query": "ERR_NET_4150 怎么排查", "top_k": 3})
@@ -230,7 +232,7 @@ class ReadOnlyApiTest(_Harness):
         self.assertTrue(events)
         last = events[-1]
         self.assertEqual(last["request_id"], "req-abc-123")
-        # 租户只能来自请求头：请求体里的 tenant_id 必须被忽略
+        # The tenant can only come from the request header: tenant_id in the body must be ignored
         self.assertEqual(last["tenant_id"], "t-8f2c")
         self.assertEqual(last["query"], "resources.requests.cpu")
 
@@ -241,7 +243,7 @@ class ReadOnlyApiTest(_Harness):
         self.assertEqual(status, 400)
         self.assertEqual(payload["error"]["code"], "invalid_tenant")
 
-    # ------------------------------------------------------------------ 文档与反馈
+    # ------------------------------------------------------------------ documents and feedback
 
     def test_documents_listing(self) -> None:
         status, payload, _ = self.call("/v1/documents?limit=5&offset=0")
@@ -271,7 +273,7 @@ class ReadOnlyApiTest(_Harness):
         self.assertEqual(status, 400)
         self.assertEqual(payload["error"]["code"], "invalid_rating")
 
-    # ------------------------------------------------------------------ 问答与界面
+    # ------------------------------------------------------------------ answering and UI
 
     def test_ask_without_key_returns_503(self) -> None:
         status, payload, _ = self.call("/v1/ask", "POST", {"query": "ERR_NET_4150 怎么排查"})
@@ -284,8 +286,8 @@ class ReadOnlyApiTest(_Harness):
             html = response.read().decode("utf-8")
             self.assertEqual(response.status, 200)
             self.assertIn("text/html", response.headers.get("Content-Type", ""))
-        self.assertIn("平台知识助手", html)
-        # 单文件界面：不允许依赖外部 CDN，否则内网部署会白屏
+        self.assertIn("Platform Knowledge Assistant", html)
+        # Single-file UI: no external CDN may be required, otherwise an intranet deployment shows a blank page
         self.assertNotIn("cdn.", html)
 
 
@@ -332,12 +334,12 @@ class AskApiTest(_Harness):
         self.assertTrue(answer["citations"])
         self.assertEqual(answer["citations"][0]["number"], 1)
         self.assertTrue(answer["citations"][0]["url"].startswith("https://"))
-        # 越界引用被剔除，不留在回答正文里
+        # Out-of-range citations are removed and do not stay in the answer text
         self.assertEqual(answer["invalid_citations"], [9])
         self.assertNotIn("[9]", answer["text"])
         self.assertNotIn("sk-test", json.dumps(payload))
 
-        # 问答同样留痕，便于归因「是召回错还是生成错」
+        # Ask requests are audited too, so "was it recall or generation that went wrong" is attributable
         events = [json.loads(line) for line in (Path(self.tmp.name) / "retrieval_events.jsonl").read_text(
             encoding="utf-8"
         ).splitlines() if line.strip()]
@@ -347,7 +349,8 @@ class AskApiTest(_Harness):
 
 
 class VectorApiTest(_Harness):
-    """接口层的向量路：证明装配（索引 + 客户端 + healthz）没有断，而不只是服务层能跑。"""
+    """API-layer vector path: proves the wiring (index + client + healthz) is intact, not only that
+    the service layer runs in isolation."""
 
     @classmethod
     def setUpClass(cls) -> None:

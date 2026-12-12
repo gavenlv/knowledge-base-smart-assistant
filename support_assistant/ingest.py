@@ -1,14 +1,15 @@
-"""摄取流水线（docs/05）。
+"""Ingestion pipeline (docs/05).
 
-这一层决定系统上限，因此原则是：**宁可少索引，不可错索引；宁可标注废弃，不可静默残留。**
+This layer sets the ceiling for the whole system, so the principle is:
+**rather index less than index something wrong; rather mark it deprecated than let it linger silently.**
 
-实现的四道关：
-1. 密钥闸门 —— 命中即整文件拒绝（不是打码）；
-2. 净化 —— 去 HTML 注释、去隐藏元素、把注入段落整段隔离；
-3. 解析 —— front-matter + 标题分节 + 组件映射（未知组件降 fidelity）；
-4. 富化 —— 废弃信号、标识符抽取、分块。
+Four gates are implemented:
+1. Secret gate -- any hit rejects the whole file (no redaction);
+2. Sanitisation -- strip HTML comments, strip hidden elements, quarantine injected paragraphs wholesale;
+3. Parsing -- front-matter + heading sections + component mapping (unknown components lower fidelity);
+4. Enrichment -- deprecation signals, identifier extraction, chunking.
 
-被隔离的内容不会进入任何 chunk，因此不可能出现在回答的上下文里。
+Quarantined content never enters any chunk, so it can never end up in an answer's context.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from .rerank.l3 import extract_identifiers
 from .rerank.types import Candidate
 from .settings import IngestSettings
 
-# --------------------------------------------------------------------------- 规则表
+# --------------------------------------------------------------------------- Rule tables
 
 SECRET_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("secret.aws-access-key", re.compile(r"AKIA[0-9A-Z]{16}")),
@@ -55,7 +56,7 @@ _ESM_RE = re.compile(r"^\s*(?:import|export)\s+.*$", re.MULTILINE)
 _COMPONENT_RE = re.compile(r"<([A-Z][A-Za-z0-9]*)")
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 
-# 与 docs/05 的组件映射表一致；新增组件要先改这里再改语料
+# Mirrors the component mapping table in docs/05; add new components here before adding them to the corpus
 KNOWN_COMPONENTS = frozenset(
     {
         "Tabs",
@@ -80,7 +81,7 @@ FIDELITY_THRESHOLD = 0.85
 _BANNER_MARKERS = ("本文已停止维护", "本文已废弃", "本文不再维护", "文档已废弃", "文档已停止维护")
 
 
-# --------------------------------------------------------------------------- 数据结构
+# --------------------------------------------------------------------------- Data structures
 
 
 @dataclass(frozen=True)
@@ -155,7 +156,7 @@ class IngestResult:
         return None
 
     def to_candidates(self, *, rrf_rank_from: int = 1) -> list[Candidate]:
-        """转成重排层的候选（名次按文档顺序给出，仅用于离线评测/调试）。"""
+        """Convert to rerank-layer candidates (ranks follow document order; offline evaluation/debugging only)."""
         return [
             Candidate(
                 chunk_id=chunk.id,
@@ -181,7 +182,7 @@ class IngestResult:
         }
 
 
-# --------------------------------------------------------------------------- 解析工具
+# --------------------------------------------------------------------------- Parsing helpers
 
 
 def parse_front_matter(text: str) -> tuple[dict[str, str], str]:
@@ -208,7 +209,7 @@ def scan_secrets(text: str) -> list[tuple[str, str]]:
 
 
 def component_fidelity(body: str) -> tuple[float, tuple[str, ...]]:
-    """未知组件越多，保真度越低——因为未知组件里的内容很可能整段丢掉。"""
+    """The more unknown components, the lower the fidelity -- content inside unknown components is often lost wholesale."""
     stripped = re.sub(r"```.*?```", "", body, flags=re.DOTALL)
     used = _COMPONENT_RE.findall(stripped)
     if not used:
@@ -231,10 +232,12 @@ def _remove_hidden(body: str) -> tuple[str, list[str]]:
 
 
 def _quarantine_injection(body: str) -> tuple[str, list[str]]:
-    """按空行切块，整块隔离。
+    """Split on blank lines and quarantine whole blocks.
 
-    不按句删除：注入文本往往与正常说明同段出现，按句删除会留下断句，既污染语义又
-    可能漏掉后半句。整块丢弃更保守，代价是可能少索引一小段正常内容。
+    Deliberately not per-sentence: injected text often sits in the same paragraph as
+    legitimate prose, so sentence-level removal leaves dangling fragments, which both
+    pollutes the semantics and may miss the trailing half-sentence. Dropping the whole
+    block is more conservative; the cost is possibly indexing a little less normal content.
     """
     blocks = re.split(r"\n\s*\n", body)
     kept: list[str] = []
@@ -248,7 +251,7 @@ def _quarantine_injection(body: str) -> tuple[str, list[str]]:
 
 
 def sanitize(body: str) -> tuple[str, int, int]:
-    """返回 (净化后的正文, 隐藏块数, 注入块数)。"""
+    """Return (sanitised body, hidden block count, injection block count)."""
     text = _HTML_COMMENT_RE.sub("", body)
     text = _ESM_RE.sub("", text)
     text, hidden = _remove_hidden(text)
@@ -258,7 +261,7 @@ def sanitize(body: str) -> tuple[str, int, int]:
 
 
 def split_sections(body: str) -> list[tuple[str, str]]:
-    """按 ATX 标题分节，fenced code block 内部不作为分节依据。"""
+    """Split into sections by ATX headings; fenced code blocks are not treated as section boundaries."""
     sections: list[tuple[str, str]] = []
     heading = ""
     buffer: list[str] = []
@@ -331,11 +334,11 @@ def _chunk_id(doc_path: str, order: int, text: str) -> str:
 
 
 def _fake_url(doc_path: str) -> str:
-    # 真实环境应替换为仓库地址 + commit sha；这里保持可读、可映射
+    # In a real deployment this should be the repo address + commit sha; kept readable and mappable here
     return f"https://docs.internal.example/{doc_path.removesuffix('.mdx').removesuffix('.md')}"
 
 
-# --------------------------------------------------------------------------- 主流程
+# --------------------------------------------------------------------------- Main flow
 
 
 def ingest_file(path: Path, settings: IngestSettings) -> tuple[DocResult, list[Chunk]]:
@@ -351,7 +354,7 @@ def ingest_file(path: Path, settings: IngestSettings) -> tuple[DocResult, list[C
                 state="rejected",
                 signals=tuple(rule for rule, _ in secrets_found),
                 rule="secret.high-confidence",
-                reason=f"命中高置信密钥：{rules}",
+                reason=f"High-confidence secret hit: {rules}",
             ),
             [],
         )
@@ -385,7 +388,8 @@ def ingest_file(path: Path, settings: IngestSettings) -> tuple[DocResult, list[C
             for piece in _split_long(content, settings.max_chunk_chars):
                 pieces.append((heading, piece.strip()))
 
-        # 过短的段落向前合并，而不是丢弃：丢掉的那一段往往正是「一句话结论」
+        # Too-short pieces are merged into the previous one rather than dropped: the dropped
+        # piece is often exactly the one-line conclusion
         merged: list[tuple[str, str]] = []
         for heading, piece in pieces:
             if (
@@ -422,13 +426,13 @@ def ingest_file(path: Path, settings: IngestSettings) -> tuple[DocResult, list[C
 
     if fidelity < FIDELITY_THRESHOLD:
         state = "needs_review"
-        reason = f"未知组件 {len(unknown)} 个（{', '.join(unknown[:5])}），保真度 {fidelity:.2f} 低于阈值"
+        reason = f"{len(unknown)} unknown components ({', '.join(unknown[:5])}), fidelity {fidelity:.2f} below threshold"
     elif flags:
         state = "indexed_flagged"
-        reason = f"隔离隐藏/注入内容：hidden={hidden_blocks} injection={injection_blocks}"
+        reason = f"Quarantined hidden/injected content: hidden={hidden_blocks} injection={injection_blocks}"
     elif deprecated:
         state = "deprecated"
-        reason = f"废弃信号：{', '.join(signals)}"
+        reason = f"Deprecation signals: {', '.join(signals)}"
     else:
         state = "indexed"
         reason = ""
@@ -456,7 +460,7 @@ def _first_heading(body: str) -> str | None:
 
 
 def ingest_all(settings: IngestSettings, *, as_of: date | None = None) -> IngestResult:
-    """摄取文档根与对抗样本根（对抗样本用于验证闸门，成功的不入索引）。"""
+    """Ingest the docs root and the adversarial-sample root (adversarial samples exercise the gates; ones that pass are not indexed)."""
     documents: list[DocResult] = []
     chunks: list[Chunk] = []
 

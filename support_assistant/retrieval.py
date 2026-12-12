@@ -1,11 +1,14 @@
-"""检索（docs/06 §3 的离线版本）。
+"""Retrieval (the offline version of docs/06 §3).
 
-四路召回 + RRF 融合：``identifier`` / ``keyword`` / ``trigram`` / ``vector``。
-前三路不需要任何外部服务就能跑，是平台支持场景的基本盘（错误码、配置字段）；
-第四路（向量）只在嵌入端点可用且索引已建时加入，缺失时行为与三路完全一致。
+Four recall paths + RRF fusion: ``identifier`` / ``keyword`` / ``trigram`` / ``vector``.
+The first three need no external service at all and are the foundation of the platform support
+scenario (error codes, configuration fields); the fourth (vector) joins only when the embedding
+endpoint is available and an index has been built, and when it is missing behavior is exactly the
+same as with three paths.
 
-把向量路做成「可选的第 4 条排名」而不是「替换前三路」，理由在 docs/10 §3：
-没有向量不是灾难，没有标识符召回才是。RRF 只吃名次，所以多一路不需要改融合公式。
+The vector path is built as "an optional fourth ranking" rather than "a replacement for the first
+three" for the reason in docs/10 §3: missing vectors is not a disaster, missing identifier recall
+is. RRF only consumes ranks, so adding a path needs no change to the fusion formula.
 """
 
 from __future__ import annotations
@@ -40,17 +43,21 @@ def _trigrams(text: str) -> frozenset[str]:
     return frozenset(compact[i : i + 3] for i in range(len(compact) - 2))
 
 
-# 三元组召回在半数查询上贡献的是噪声：短查询的每个三元组都太泛，长文档总有匹配片段。
-# 减半而不是关掉，是因为它对「同义词写错一个字符」这类模糊场景仍然有效。
+# Trigram recall contributes noise on half of all queries: every trigram of a short query is too
+# generic, and a long document always has a matching fragment. Halved rather than disabled, because
+# it still works for fuzzy cases such as "a synonym with one character misspelled".
 _TRIGRAM_WEIGHT = 0.5
 
-# 查询含错误码/配置字段时，标识符路的名次几乎等于事实正确性（docs/06 §3 规则 1）；
-# 加倍后它能压过「顺带提到该字段」的文档，而不会压过真正命中的文档。
+# When the query contains an error code or configuration field, the identifier path's rank is
+# nearly equal to factual correctness (docs/06 §3 rule 1); doubling lets it outrank documents that
+# merely mention the field in passing, without outranking documents that genuinely match.
 _IDENTIFIER_WEIGHT = 2.0
 
-# 向量路负责「词面不重合但语义相同」的问题（如「出站白名单」vs 文档里的「允许清单」）。
-# 与关键词路同权：它比三元组可靠，但绝不能压过标识符——错误码在语义空间里几乎是随机的，
-# 抬高向量权重会直接侵蚀「贴错误码就命中」这条最重要的保证。
+# The vector path handles "no lexical overlap but same meaning" questions (e.g. "outbound
+# allowlist" vs "allow list" in the docs). It carries the same weight as the keyword path: it is
+# more reliable than trigrams but must never outrank identifiers -- error codes are almost random
+# in semantic space, and raising the vector weight directly erodes the most important guarantee,
+# "paste the error code and hit".
 _VECTOR_WEIGHT = 1.0
 
 
@@ -65,10 +72,11 @@ class RecallHit:
 
 
 class SearchIndex:
-    """内存索引。
+    """In-memory index.
 
-    结构刻意简单：155 个 chunk 的量级下，线性扫描比任何倒排结构都快且没有状态。
-    真实规模（数十万 chunk）应换成 pgvector + GIN，接口不变。
+    The structure is deliberately simple: at the scale of 155 chunks, a linear scan is faster than
+    any inverted structure and carries no state. Real scale (hundreds of thousands of chunks)
+    should move to pgvector + GIN with an unchanged interface.
     """
 
     def __init__(
@@ -90,13 +98,14 @@ class SearchIndex:
                 self._df[term] = self._df.get(term, 0) + 1
         self._n = max(len(self._chunks), 1)
 
-        # 每篇文档有多少个 chunk：标识符路用它把「提及次数」换算成「这篇文档有多围绕这个字段」
+        # How many chunks each document has: the identifier path uses this to convert "mention
+        # count" into "how much this document revolves around the field"
         self._doc_chunks: dict[str, int] = {}
         for chunk in self._chunks:
             doc = str(chunk.get("doc_path", ""))
             self._doc_chunks[doc] = self._doc_chunks.get(doc, 0) + 1
 
-    # ------------------------------------------------------------------ 加载
+    # ------------------------------------------------------------------ loading
 
     @classmethod
     def load(cls, path: Path, *, vectors: VectorIndex | None = None) -> "SearchIndex":
@@ -121,25 +130,29 @@ class SearchIndex:
         return self._vectors is not None and len(self._vectors) > 0
 
     def attach_vectors(self, vectors: VectorIndex | None) -> None:
-        """替换向量（例如索引重建后热加载）。
+        """Replace the vectors (e.g. hot reload after the index is rebuilt).
 
-        只做整体替换，不做增量合并：向量与 chunk 的对应关系一旦掺入两个批次，
-        维度或模型就可能不一致，而那种错误在检索期是静默的（docs/10 §2.3）。
+        This is a whole replacement, never an incremental merge: once the chunk-to-vector mapping
+        mixes two batches, dimensions or models may disagree, and that kind of error is silent at
+        retrieval time (docs/10 §2.3).
         """
         self._vectors = vectors
 
-    # ------------------------------------------------------------------ 三路召回
+    # ------------------------------------------------------------------ three-path recall
 
     def _identifier_ranking(self, query: str) -> list[RecallHit]:
-        """标识符精确命中。
+        """Exact identifier match.
 
-        多篇文档都会「顺带提到」同一个字段名（运行平台页各提一次、错误码总表里出现一次），
-        而真正讲这个字段的专页可能只提到同样多次。只按命中比例排序时，这些文档会并列，
-        名次由索引顺序（≈ 路径字典序）决定——专页被排到第 8 位，前面全是顺带提及。
+        Many documents "mention the same field name in passing" (each mentions it once on a runtime
+        platform page, once in the error code master table), while the dedicated page that really
+        covers the field may mention it only as many times. Sorted purely by hit ratio, those
+        documents tie, and the rank is decided by index order (roughly path lexicographic order) --
+        the dedicated page lands at position 8 with only passing mentions ahead of it.
 
-        因此并列时用「这篇文档平均每个 chunk 提到该标识符几次」打破：
-        专页会把字段反复出现在定义、示例、排障里，顺带提及不会。
-        能耗比：不改变分数语义（仍是命中比例），只让并列有业务含义。
+        So ties are broken by "how many times this document mentions the identifier per chunk on
+        average": a dedicated page repeats the field in definitions, examples, and troubleshooting,
+        passing mentions do not. Cost/benefit: the score semantics are unchanged (still a hit
+        ratio), but ties now carry business meaning.
         """
         wanted = extract_identifiers(query)
         if not wanted:
@@ -189,18 +202,20 @@ class SearchIndex:
         return sorted(hits, key=lambda h: (-h.score, h.index))
 
     def _vector_ranking(self, query_vector: Sequence[float], limit: int) -> list[RecallHit]:
-        """语义召回。
+        """Semantic recall.
 
-        只对「索引里真有向量」的 chunk 给分：新增但尚未嵌入的 chunk 在这里缺席，
-        仍然可以被前三路召回——这比因为缺向量就拒绝服务合理得多。
+        Only chunks that actually have a vector in the index are scored: newly added chunks that
+        are not embedded yet are absent here and can still be recalled by the first three paths --
+        far more sensible than refusing to serve because a vector is missing.
         """
         if self._vectors is None:
             return []
         try:
             scored = self._vectors.search(query_vector, self._ids, limit=limit)
         except VectorDimMismatch:
-            # 直接调用 recall 的路径不做静默降级：维度错了就必须让调用方知道。
-            # SearchService 会在调用前校验并转成带事件的降级。
+            # The path that calls recall directly does not degrade silently: a wrong dimension must
+            # be visible to the caller. SearchService validates before calling and converts it into
+            # a degradation with an event.
             raise
         hits: list[RecallHit] = []
         for chunk_id, score in scored:
@@ -209,7 +224,7 @@ class SearchIndex:
                 hits.append(RecallHit(position, score))
         return hits
 
-    # ------------------------------------------------------------------ 融合
+    # ------------------------------------------------------------------ fusion
 
     def recall(
         self,
@@ -223,13 +238,15 @@ class SearchIndex:
         use_vector: bool = False,
         query_vector: Sequence[float] | None = None,
     ) -> list[Candidate]:
-        """四路召回 + 加权 RRF。
+        """Four-path recall + weighted RRF.
 
-        权重不是调参调出来的，对应 docs/06 §3 规则 1「先确定性后语义」：
-        查询里出现错误码/配置字段时，标识符路的名次比另外几路可靠得多，因此加倍；
-        字符三元组在任何语料上都会产生大量弱相关噪声（短查询尤其明显），因此减半；
-        向量与关键词等权。
-        其余情况等权，保持「融合而非挑路」的本意。
+        The weights are not the product of tuning; they follow docs/06 §3 rule 1 "deterministic
+        before semantic": when an error code or configuration field appears in the query, the
+        identifier path's rank is far more reliable than the other paths, so it is doubled;
+        character trigrams produce a lot of weakly related noise on any corpus (especially for
+        short queries), so they are halved; vectors and keywords carry equal weight.
+        In all other cases weights are equal, preserving the intent of "fusion rather than picking
+        one path".
         """
         weighted: list[tuple[float, list[RecallHit]]] = []
         if use_identifier:
@@ -246,7 +263,7 @@ class SearchIndex:
             for position, hit in enumerate(ranking, start=1):
                 fused[hit.index] = fused.get(hit.index, 0.0) + weight / (rrf_k + position)
 
-        # 并列时按文档路径与 chunk id 打破，保证同一查询同一输出
+        # Break ties by document path and chunk id so the same query yields the same output
         ordered = sorted(
             fused.items(),
             key=lambda item: (-item[1], self._chunks[item[0]].get("doc_path", ""), self._chunks[item[0]].get("id", "")),
@@ -293,13 +310,15 @@ class SearchIndex:
 
 
 class SearchService:
-    """检索 + 重排的组合入口。上层（API/CLI）只需要这一个类。
+    """Combined retrieval + rerank entry point. Upper layers (API/CLI) need only this class.
 
-    向量路线在这里而不是在 ``SearchIndex`` 里做，因为「查询 → 向量」是一次网络调用，
-    属于服务层职责；``SearchIndex`` 保持纯内存、可重复、无 I/O，评测才可复现。
+    The vector path is handled here rather than inside ``SearchIndex`` because "query -> vector" is
+    a network call and therefore service-layer responsibility; ``SearchIndex`` stays purely
+    in-memory, repeatable, and I/O-free so evaluation remains reproducible.
 
-    ``on_event`` 是降级可见性的唯一出口：向量不可用时用户看到的仍是正常结果，
-    但运维必须能从事件里看出「今天所有查询都没有语义召回」。
+    ``on_event`` is the single outlet for degradation visibility: when vectors are unavailable users
+    still see normal results, but operators must be able to tell from the events that "every query
+    today ran without semantic recall".
     """
 
     def __init__(
@@ -326,10 +345,11 @@ class SearchService:
         return outcome
 
     def search_with_meta(self, query: str, top_k: int | None = None) -> tuple[RerankOutcome, dict[str, Any]]:
-        """返回 ``(重排结果, 向量路状态)``。
+        """Return ``(rerank outcome, vector path state)``.
 
-        API 需要把向量路状态放进响应 stats（前端据此提示「语义检索不可用」），
-        而这不能靠事后猜——只有真正发过请求才知道是「没配」还是「调失败」。
+        The API needs the vector path state in the response stats (the frontend uses it to signal
+        "semantic retrieval unavailable"), and that cannot be inferred after the fact -- only a
+        request that was actually sent can tell "not configured" apart from "call failed".
         """
         settings = self._settings
         use_vector, query_vector, vector_info = self._prepare_vector(query)
@@ -347,17 +367,18 @@ class SearchService:
         outcome = self._pipeline.rerank(query, trimmed, top_k=top_k or settings.top_k)
         return outcome, vector_info
 
-    # ------------------------------------------------------------------ 向量路
+    # ------------------------------------------------------------------ vector path
 
     def _prepare_vector(self, query: str) -> tuple[bool, Sequence[float] | None, dict[str, Any]]:
-        """决定这次检索要不要走向量路。
+        """Decide whether this retrieval should take the vector path.
 
-        五个提前返回对应用户能感知到的五种状态，全部要打点：
-        - ``disabled``：配置关闭（没有嵌入端点时的默认值）
-        - ``no_index``：还没跑 ``scripts/build_vectors.py``
-        - ``no_client``：索引有向量但进程没装客户端（配置被改动）
-        - ``index_mismatch``：维度或模型不一致，宁可不用也不能算噪声（docs/10 §2.3）
-        - ``embed_error``：本次调用失败（超时/鉴权/网关 5xx），下一次仍会重试
+        The five early returns correspond to five states users can perceive, all of which must be
+        reported as metrics:
+        - ``disabled``: turned off by configuration (the default when no embedding endpoint exists)
+        - ``no_index``: ``scripts/build_vectors.py`` has not been run yet
+        - ``no_client``: the index has vectors but the process has no client (configuration changed)
+        - ``index_mismatch``: dimensions or model disagree; better unused than computing noise (docs/10 §2.3)
+        - ``embed_error``: this call failed (timeout/auth/gateway 5xx); the next one will still retry
         """
         info: dict[str, Any] = {"state": "disabled", "model": "", "dim": 0, "detail": ""}
 
@@ -367,22 +388,22 @@ class SearchService:
             return False, None, info
 
         if not self._settings.vector:
-            return skip("disabled", "配置关闭", "disabled")
+            return skip("disabled", "disabled by configuration", "disabled")
 
         vectors = self._index.vectors
         if vectors is None or not self._index.has_vectors:
-            return skip("no_index", "未构建向量索引", "no_index")
+            return skip("no_index", "no vector index has been built", "no_index")
 
         info.update(model=vectors.model, dim=vectors.dim)
 
         if self._embedder is None:
-            return skip("no_client", "未配置嵌入端点", "no_client")
+            return skip("no_client", "no embedding endpoint configured", "no_client")
 
         embedder_model = str(getattr(self._embedder, "model", "") or "")
         if vectors.model and embedder_model and vectors.model != embedder_model:
             return skip(
                 "index_mismatch",
-                f"索引模型 {vectors.model} != 当前模型 {embedder_model}",
+                f"index model {vectors.model} != current model {embedder_model}",
                 "index_mismatch",
             )
 
@@ -392,12 +413,12 @@ class SearchService:
             return skip("embed_error", f"{type(exc).__name__}: {exc}", "embed_error")
 
         if not embedded:
-            return skip("embed_error", "嵌入端点返回空结果", "embed_error")
+            return skip("embed_error", "the embedding endpoint returned an empty result", "embed_error")
         vector = embedded[0]
         if len(vector) != vectors.dim:
             return skip(
                 "index_mismatch",
-                f"查询维度 {len(vector)} != 索引维度 {vectors.dim}",
+                f"query dimension {len(vector)} != index dimension {vectors.dim}",
                 "index_mismatch",
             )
 
@@ -411,5 +432,5 @@ class SearchService:
 
 def format_hits(outcome: RerankOutcome, limit: int = 5) -> Iterable[str]:
     for rank, item in enumerate(outcome.results[:limit], start=1):
-        flag = " [废弃]" if item.candidate.deprecated else ""
+        flag = " [deprecated]" if item.candidate.deprecated else ""
         yield f"{rank}. [{item.tier}] {item.candidate.path} · {item.candidate.title}{flag}  score={item.score:.3f}"

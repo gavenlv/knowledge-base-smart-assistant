@@ -1,4 +1,4 @@
-"""LLM 客户端测试：用真 HTTP 假网关覆盖协议边界。"""
+"""LLM client tests: protocol boundaries covered by a real-HTTP fake gateway."""
 
 from __future__ import annotations
 
@@ -71,18 +71,19 @@ class ChatClientTest(unittest.TestCase):
             self.make_client(timeout_s=0.1).complete_json("系统", "用户")
 
     def test_truncated_output_detected(self) -> None:
-        # finish_reason=length 时 JSON 必然残缺，提前判死比让解析器报语法错更清晰
+        # With finish_reason=length the JSON is guaranteed to be incomplete; failing here early is
+        # clearer than letting the parser report a syntax error
         self.gateway.chat_behaviors = "truncated"
         with self.assertRaises(LLMResponseError) as ctx:
             self.make_client().complete_json("系统", "用户")
-        self.assertIn("截断", str(ctx.exception))
+        self.assertIn("truncated", str(ctx.exception))
 
     def test_gateway_without_json_mode_returns_400(self) -> None:
         self.gateway.chat_behaviors = "no_json_mode"
         with self.assertRaises(LLMError) as ctx:
             self.make_client(json_mode=True).complete_json("系统", "用户")
         self.assertEqual(ctx.exception.status, 400)
-        # 关掉 json_mode 后同一网关可用——这是能力探测要走的兜底路径
+        # With json_mode off the same gateway works -- this is the fallback path capability probing takes
         self.assertIn("order", self.make_client(json_mode=False).complete_json("系统", "用户"))
 
 

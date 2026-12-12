@@ -1,15 +1,16 @@
-"""模型与端点的配置。
+"""Configuration for models and endpoints.
 
-全部来自环境变量，遵循一条规则：**换模型不改代码**。
-本地用 DeepSeek，预发/生产换成网关地址与模型名即可。
+Everything comes from environment variables, following one rule: **switch models without
+changing code**. Use DeepSeek locally; for staging/production just swap in the gateway address
+and model name.
 
     LLM_BASE_URL=https://api.deepseek.com/v1
     LLM_API_KEY=sk-...
     LLM_MODEL=deepseek-chat
     LLM_TIMEOUT_S=60
-    LLM_JSON_MODE=1            # 模型是否支持 response_format=json_object
+    LLM_JSON_MODE=1            # whether the model supports response_format=json_object
 
-    RERANK_URL=...             # 可选；不存在时重排自动落到 L2/L3
+    RERANK_URL=...             # optional; when absent reranking automatically falls back to L2/L3
     RERANK_MODEL=...
 """
 
@@ -36,7 +37,7 @@ def _env_bool(prefix: str, name: str, default: bool) -> bool:
 
 @dataclass(frozen=True)
 class ModelConfig:
-    """一个 OpenAI 兼容 chat 端点的配置。"""
+    """Configuration for one OpenAI-compatible chat endpoint."""
 
     model: str
     base_url: str
@@ -47,11 +48,11 @@ class ModelConfig:
 
     def __post_init__(self) -> None:
         if not self.model:
-            raise ValueError("model 不能为空")
+            raise ValueError("model must not be empty")
         if not self.base_url.startswith(("http://", "https://")):
-            raise ValueError(f"base_url 必须是 http(s) 地址，收到 {self.base_url!r}")
+            raise ValueError(f"base_url must be an http(s) address, got {self.base_url!r}")
         if self.timeout_s <= 0:
-            raise ValueError("timeout_s 必须为正")
+            raise ValueError("timeout_s must be positive")
 
     @property
     def chat_url(self) -> str:
@@ -70,8 +71,8 @@ class ModelConfig:
         api_key = _env(prefix, "API_KEY") or os.environ.get("DEEPSEEK_API_KEY", "").strip()
         if not api_key:
             raise ValueError(
-                f"缺少 {prefix}_API_KEY（或 DEEPSEEK_API_KEY）。"
-                "本地测试可执行：$env:LLM_API_KEY='sk-...' 后再运行脚本。"
+                f"missing {prefix}_API_KEY (or DEEPSEEK_API_KEY). "
+                "For local testing run: $env:LLM_API_KEY='sk-...' and then run the script."
             )
         base_url = _env(prefix, "BASE_URL") or "https://api.deepseek.com/v1"
         model = _env(prefix, "MODEL") or "deepseek-chat"
@@ -87,23 +88,24 @@ class ModelConfig:
 
 @dataclass(frozen=True)
 class RerankEndpointConfig:
-    """专用 cross-encoder rerank 端点（可选，存在即启用 L1）。"""
+    """Dedicated cross-encoder rerank endpoint (optional; present means L1 is enabled)."""
 
     url: str
     model: str
     api_key: str = ""
     timeout_s: float = 1.5
     top_n: int = 12
-    # 分数方向：多数实现越大越相关，少数返回距离。探测不确定时用 higher。
+    # Score direction: most implementations score higher as relevance increases, a few return
+    # distances. When probing cannot tell, use higher.
     score_direction: str = "higher"
 
     def __post_init__(self) -> None:
         if not self.url.startswith(("http://", "https://")):
-            raise ValueError(f"rerank url 必须是 http(s) 地址，收到 {self.url!r}")
+            raise ValueError(f"rerank url must be an http(s) address, got {self.url!r}")
         if self.score_direction not in {"higher", "lower"}:
-            raise ValueError("score_direction 只能是 higher / lower")
+            raise ValueError("score_direction can only be higher / lower")
         if self.timeout_s <= 0:
-            raise ValueError("timeout_s 必须为正")
+            raise ValueError("timeout_s must be positive")
 
     @property
     def auth_headers(self) -> dict[str, str]:

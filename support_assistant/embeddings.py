@@ -1,15 +1,19 @@
-"""向量嵌入客户端（OpenAI 兼容 ``POST /embeddings``，零第三方依赖）。
+"""Vector embedding client (OpenAI-compatible ``POST /embeddings``, zero third-party dependencies).
 
-Q3「网关是否提供 /embeddings」没有书面答案，因此这一层**不假设可用**：
-它只负责「调用 + 校验 + 归一化」，是否启用由配置与能力探测决定；端点缺失、超时、
-维度不一致时检索自动退回三路词法召回（docs/10 §3），调用方不需要写 if/else。
+There is no written answer to Q3 "does the gateway provide /embeddings", so this layer
+**assumes nothing about availability**: it only handles "call + validate + normalize", and whether
+it is enabled is decided by configuration and capability probing; when the endpoint is missing,
+times out, or returns inconsistent dimensions, retrieval automatically falls back to the three
+lexical recall paths (docs/10 §3), and callers need no if/else.
 
-两条与生产正确性强相关的处理：
+Two things that matter a lot for production correctness:
 
-1. **永远 L2 归一化**。不同网关对「是否已归一化」的承诺不一致；归一化后余弦等价于点积，
-   索引里存的就是可以直接做点积的单位向量，避免每次查询再算模长；
-2. **维度必须显式校验**。维度不同的向量做点积在 Python 里不会报错（截断或补零都能跑），
-   结果全是噪声但「看起来有结果」——这是 docs/10 §2.3 点名的最危险静默错误。
+1. **Always L2-normalize**. Gateways make inconsistent promises about "already normalized"; after
+   normalization cosine equals the dot product, so the index stores unit vectors that can be used
+   for a dot product directly, avoiding a norm computation on every query;
+2. **Dimensions must be validated explicitly**. A dot product over vectors of different lengths
+   does not raise in Python (truncating or zero-padding both run), and the result is all noise
+   while still "looking like results" -- the most dangerous silent error named in docs/10 §2.3.
 """
 
 from __future__ import annotations
@@ -25,27 +29,28 @@ DEFAULT_BATCH_SIZE = 32
 
 @dataclass(frozen=True)
 class EmbeddingConfig:
-    """一个 OpenAI 兼容 embeddings 端点的配置。"""
+    """Configuration for one OpenAI-compatible embeddings endpoint."""
 
     model: str
     base_url: str
     api_key: str = ""
     timeout_s: float = 10.0
     batch_size: int = DEFAULT_BATCH_SIZE
-    # 0 表示「不知道，按第一次响应推断」；已知时强制校验，不一致直接报错而不是硬算
+    # 0 means "unknown, infer from the first response"; when known it is enforced, and a mismatch
+    # is an error rather than a forced computation
     dim: int = 0
 
     def __post_init__(self) -> None:
         if not self.model:
-            raise ValueError("embedding model 不能为空")
+            raise ValueError("embedding model must not be empty")
         if not self.base_url.startswith(("http://", "https://")):
-            raise ValueError(f"embedding base_url 必须是 http(s) 地址，收到 {self.base_url!r}")
+            raise ValueError(f"embedding base_url must be an http(s) address, got {self.base_url!r}")
         if self.timeout_s <= 0:
-            raise ValueError("embedding timeout_s 必须为正")
+            raise ValueError("embedding timeout_s must be positive")
         if self.batch_size < 1:
-            raise ValueError("embedding batch_size 必须 >= 1")
+            raise ValueError("embedding batch_size must be >= 1")
         if self.dim < 0:
-            raise ValueError("embedding dim 不能为负（0 表示自动推断）")
+            raise ValueError("embedding dim must not be negative (0 means auto-infer)")
 
     @property
     def url(self) -> str:
@@ -60,7 +65,7 @@ class EmbeddingConfig:
 
 
 def normalize(vector: Sequence[float]) -> list[float]:
-    """L2 归一化。零向量原样返回（查询为空时会出现）。"""
+    """L2 normalization. A zero vector is returned unchanged (happens when the query is empty)."""
     norm = math.sqrt(sum(float(value) * float(value) for value in vector))
     if norm == 0.0:
         return [0.0 for _ in vector]
@@ -68,19 +73,21 @@ def normalize(vector: Sequence[float]) -> list[float]:
 
 
 def cosine(left: Sequence[float], right: Sequence[float]) -> float:
-    """余弦相似度。两侧都会先归一化，因此可以喂原始向量。"""
+    """Cosine similarity. Both sides are normalized first, so raw vectors can be passed in."""
     if len(left) != len(right):
-        raise ValueError(f"向量维度不一致：{len(left)} vs {len(right)}")
+        raise ValueError(f"vector dimensions differ: {len(left)} vs {len(right)}")
     unit_left, unit_right = normalize(left), normalize(right)
     return sum(a * b for a, b in zip(unit_left, unit_right))
 
 
 class EmbeddingClient:
-    """embeddings 客户端。
+    """embeddings client.
 
-    ``dim`` 在第一次成功调用后确定（构造时给了非零值则以配置为准），供检索层做
-    「索引维度 vs 查询维度」的一致性校验。批量由 ``batch_size`` 控制：单条文本过短时
-    批量能显著降低往返开销，而批量过大又会让单次失败波及更多文本。
+    ``dim`` is determined after the first successful call (a non-zero value given at construction
+    wins), and is used by the retrieval layer to check "index dimensions vs query dimensions"
+    consistency. Batching is controlled by ``batch_size``: batching significantly reduces
+    round-trip overhead when individual texts are short, while an oversized batch lets one failure
+    affect more texts.
     """
 
     def __init__(self, config: EmbeddingConfig, transport: HttpTransport | None = None) -> None:
@@ -98,11 +105,11 @@ class EmbeddingClient:
 
     @property
     def dim(self) -> int:
-        """已知维度；0 表示尚未探测。"""
+        """Known dimension; 0 means not yet probed."""
         return self._dim
 
     def embed(self, texts: Sequence[str], *, timeout_s: float | None = None) -> list[list[float]]:
-        """按输入顺序返回单位向量。空输入返回空列表，不发请求。"""
+        """Return unit vectors in input order. An empty input returns an empty list without a request."""
         if not texts:
             return []
 
@@ -113,7 +120,8 @@ class EmbeddingClient:
         return vectors
 
     def _embed_batch(self, batch: Sequence[str], timeout_s: float | None) -> list[list[float]]:
-        # OpenAI 兼容端点普遍拒绝空字符串；空查询由检索层提前拦截，这里只做兜底
+        # OpenAI-compatible endpoints generally reject empty strings; empty queries are intercepted
+        # earlier by the retrieval layer, so this is only a last-resort guard
         payload: dict[str, Any] = {
             "model": self._config.model,
             "input": [text if text.strip() else " " for text in batch],
@@ -131,50 +139,52 @@ class EmbeddingClient:
         data = payload.get("data")
         if not isinstance(data, list) or len(data) != expected:
             raise LLMResponseError(
-                f"embeddings 响应 data 数量不符：期望 {expected}，"
-                f"实际 {len(data) if isinstance(data, list) else type(data).__name__}"
+                f"embeddings response has wrong number of data entries: expected {expected}, "
+                f"got {len(data) if isinstance(data, list) else type(data).__name__}"
             )
 
         ordered: list[list[float] | None] = [None] * expected
         for item in data:
             if not isinstance(item, Mapping):
-                raise LLMResponseError("embeddings 响应 data 元素不是对象")
+                raise LLMResponseError("embeddings response data element is not an object")
             index = item.get("index", -1)
             if not isinstance(index, int) or not 0 <= index < expected:
-                raise LLMResponseError(f"embeddings 响应 index 非法：{index!r}")
+                raise LLMResponseError(f"embeddings response has an invalid index: {index!r}")
             if ordered[index] is not None:
-                raise LLMResponseError(f"embeddings 响应 index 重复：{index}")
+                raise LLMResponseError(f"embeddings response has a duplicate index: {index}")
             ordered[index] = self._parse_vector(item.get("embedding"), index)
 
         missing = [index for index, vector in enumerate(ordered) if vector is None]
         if missing:
-            raise LLMResponseError(f"embeddings 响应缺少 index：{missing}")
+            raise LLMResponseError(f"embeddings response is missing indexes: {missing}")
         return [vector for vector in ordered if vector is not None]
 
     def _parse_vector(self, raw: Any, index: int) -> list[float]:
         if not isinstance(raw, list) or not raw:
-            raise LLMResponseError(f"embeddings[{index}] 不是非空数组")
+            raise LLMResponseError(f"embeddings[{index}] is not a non-empty array")
         try:
             values = [float(value) for value in raw]
         except (TypeError, ValueError) as exc:
-            raise LLMResponseError(f"embeddings[{index}] 含非数值元素") from exc
+            raise LLMResponseError(f"embeddings[{index}] contains non-numeric elements") from exc
         if not all(math.isfinite(value) for value in values):
-            raise LLMResponseError(f"embeddings[{index}] 含 NaN/Inf")
+            raise LLMResponseError(f"embeddings[{index}] contains NaN/Inf")
 
         if self._config.dim and len(values) != self._config.dim:
             raise LLMResponseError(
-                f"embeddings 维度与配置不符：期望 {self._config.dim}，实际 {len(values)}"
+                f"embeddings dimensions do not match configuration: "
+                f"expected {self._config.dim}, got {len(values)}"
             )
         if self._dim and len(values) != self._dim:
             raise LLMResponseError(
-                f"同一个端点的向量维度不一致：之前 {self._dim}，本次 {len(values)}"
+                f"the same endpoint returned inconsistent vector dimensions: "
+                f"previously {self._dim}, this time {len(values)}"
             )
         self._dim = len(values)
         return normalize(values)
 
     @classmethod
     def from_settings(cls, settings: Any) -> "EmbeddingClient":
-        """从 ``Settings`` 装配（避免调用方重复拼 EmbeddingConfig）。"""
+        """Assemble from ``Settings`` (so callers do not rebuild EmbeddingConfig repeatedly)."""
         return cls(settings.embed.to_embed_config())
 
 

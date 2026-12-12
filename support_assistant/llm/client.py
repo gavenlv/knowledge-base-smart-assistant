@@ -1,14 +1,16 @@
-"""OpenAI 兼容的 HTTP 客户端（零第三方依赖）。
+"""OpenAI-compatible HTTP client (zero third-party dependencies).
 
-为什么用标准库而不是 httpx/requests：
-1. 这个项目的依赖预算很紧（docs/03：能不加就不加），而这里只需要「发一个 JSON、收一个 JSON」；
-2. 少一个依赖就少一条漏洞修复链路；
-3. 需要连接池或异步时再换，届时只改 ``HttpTransport`` 一个类，调用方不动。
+Why the standard library instead of httpx/requests:
+1. This project's dependency budget is tight (docs/03: if you can avoid adding one, avoid it),
+   and all that is needed here is "send one JSON, receive one JSON";
+2. One fewer dependency means one fewer vulnerability remediation path;
+3. Switch when a connection pool or async is needed; only the ``HttpTransport`` class changes
+   then, and callers stay untouched.
 
-所有错误都被收敛成三种，调用方据此决定是否降级：
-    LLMTimeout        超时 / 连接失败（可降级）
-    LLMError          HTTP 非 2xx 或协议错误（可降级）
-    LLMResponseError  响应结构或内容不合法（通常先重试一次再降级）
+All errors are funneled into three types, so callers can decide whether to degrade:
+    LLMTimeout        timeout / connection failure (can degrade)
+    LLMError          non-2xx HTTP or protocol error (can degrade)
+    LLMResponseError  invalid response structure or content (usually retry once, then degrade)
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ _BODY_EXCERPT = 400
 
 
 class LLMError(RuntimeError):
-    """模型调用失败。``retryable`` 仅作提示，重试策略由上层决定。"""
+    """Model call failed. ``retryable`` is only a hint; the retry policy belongs to the caller."""
 
     def __init__(self, message: str, *, status: int | None = None, excerpt: str = "", retryable: bool = False) -> None:
         super().__init__(message)
@@ -36,15 +38,15 @@ class LLMError(RuntimeError):
 
 
 class LLMTimeout(LLMError):
-    """超时或网络不可达。"""
+    """Timeout or network unreachable."""
 
 
 class LLMResponseError(LLMError):
-    """响应不合法：结构缺失、内容被截断、期望 JSON 但拿到了散文。"""
+    """Invalid response: missing structure, truncated content, or prose where JSON was expected."""
 
 
 class HttpTransport:
-    """最小 HTTP JSON 传输层。测试里可替换为假实现。"""
+    """Minimal HTTP JSON transport layer. Tests can substitute a fake implementation."""
 
     def post_json(
         self,
@@ -62,28 +64,29 @@ class HttpTransport:
             excerpt = ""
             try:
                 excerpt = exc.read().decode("utf-8", "replace")[:_BODY_EXCERPT]
-            except Exception:  # noqa: BLE001 - 读错误体失败不应掩盖原始错误
-                excerpt = "<无法读取错误响应体>"
+            except Exception:  # noqa: BLE001 - failing to read the error body must not mask the original error
+                excerpt = "<unable to read error response body>"
             raise LLMError(
-                f"HTTP {exc.code} 调用 {url} 失败",
+                f"HTTP {exc.code} call to {url} failed",
                 status=exc.code,
                 excerpt=excerpt,
                 retryable=exc.code >= 500 or exc.code == 429,
             ) from exc
         except (urllib.error.URLError, socket.timeout, TimeoutError) as exc:
-            raise LLMTimeout(f"调用 {url} 超时或不可达（{timeout}s）：{exc}") from exc
+            raise LLMTimeout(f"call to {url} timed out or unreachable ({timeout}s): {exc}") from exc
 
         try:
             return json.loads(raw)
         except json.JSONDecodeError as exc:
-            raise LLMResponseError(f"{url} 返回的不是 JSON：{raw[:_BODY_EXCERPT]}") from exc
+            raise LLMResponseError(f"{url} did not return JSON: {raw[:_BODY_EXCERPT]}") from exc
 
 
 def strip_code_fence(text: str) -> str:
-    """去掉 ```json ... ``` 包裹。
+    """Strip the ```json ... ``` wrapper.
 
-    几乎每个模型在被要求「只输出 JSON」时都有一定概率加代码块，这是最高频的一类解析失败。
-    在解析前统一剥离，比在提示词里反复强调有效。
+    Almost every model has some probability of adding a code block when asked to "output JSON
+    only", and that is the most frequent kind of parse failure. Stripping it uniformly before
+    parsing is more effective than repeatedly insisting on it in the prompt.
     """
     stripped = text.strip()
     if not stripped.startswith("```"):
@@ -98,30 +101,31 @@ def strip_code_fence(text: str) -> str:
 
 
 def parse_json_object(text: str) -> dict[str, Any]:
-    """把模型输出解析成 JSON 对象，失败抛 ``LLMResponseError``。"""
+    """Parse the model output into a JSON object; raise ``LLMResponseError`` on failure."""
     candidate = strip_code_fence(text)
     try:
         parsed = json.loads(candidate)
     except json.JSONDecodeError:
-        # 兜底：模型可能在 JSON 前后加解释，截取第一个 { 到最后一个 }
+        # Fallback: the model may wrap the JSON in explanation, so cut from the first { to the last }
         start, end = candidate.find("{"), candidate.rfind("}")
         if start < 0 or end <= start:
-            raise LLMResponseError(f"模型输出不是 JSON：{candidate[:200]!r}") from None
+            raise LLMResponseError(f"model output is not JSON: {candidate[:200]!r}") from None
         try:
             parsed = json.loads(candidate[start : end + 1])
         except json.JSONDecodeError as exc:
-            raise LLMResponseError(f"模型输出不是 JSON：{candidate[:200]!r}") from exc
+            raise LLMResponseError(f"model output is not JSON: {candidate[:200]!r}") from exc
 
     if not isinstance(parsed, dict):
-        raise LLMResponseError(f"期望 JSON 对象，得到 {type(parsed).__name__}")
+        raise LLMResponseError(f"expected a JSON object, got {type(parsed).__name__}")
     return parsed
 
 
 class ChatClient:
-    """OpenAI 兼容 chat 客户端。
+    """OpenAI-compatible chat client.
 
-    ``json_mode`` 会尝试 ``response_format={"type": "json_object"}``。DeepSeek 与 OpenAI 都支持；
-    部分自建网关不支持并会返回 400，此时 ``CapabilityProbe`` 会把它标记为不可用并退回提示词约束。
+    ``json_mode`` tries ``response_format={"type": "json_object"}``. DeepSeek and OpenAI both
+    support it; some self-hosted gateways do not and return 400, in which case ``CapabilityProbe``
+    marks it unavailable and falls back to prompt-level constraints.
     """
 
     def __init__(self, config: ModelConfig, transport: HttpTransport | None = None) -> None:
@@ -142,10 +146,12 @@ class ChatClient:
         json_mode: bool | None = None,
         timeout_s: float | None = None,
     ) -> str:
-        """返回模型输出的原始文本（不解析）。解析交给调用方，便于按场景定制容错。
+        """Return the raw model output text (unparsed). Parsing is left to the caller so tolerance
+        can be tailored per scenario.
 
-        ``timeout_s`` 允许按场景收紧：重排走的是「宁可降级也不等」的路径，
-        与生成环节的宽松超时不同，因此不能共用同一个值。
+        ``timeout_s`` may be tightened per scenario: reranking follows a "degrade rather than wait"
+        path, unlike the more relaxed timeout of the generation step, so the two cannot share one
+        value.
         """
         use_json_mode = self._config.json_mode if json_mode is None else json_mode
         payload: dict[str, Any] = {
@@ -173,20 +179,24 @@ class ChatClient:
     def _extract_content(data: Mapping[str, Any]) -> str:
         choices = data.get("choices")
         if not isinstance(choices, list) or not choices:
-            raise LLMResponseError(f"响应缺少 choices：{str(data)[:200]}")
+            raise LLMResponseError(f"response is missing choices: {str(data)[:200]}")
 
         choice = choices[0]
         if not isinstance(choice, Mapping):
-            raise LLMResponseError("choices[0] 不是对象")
+            raise LLMResponseError("choices[0] is not an object")
 
-        # 输出被 max_tokens 截断时，JSON 一定是残缺的。提前判定比让解析器报语法错更清晰。
+        # When output is truncated by max_tokens the JSON is guaranteed to be incomplete. Detecting
+        # that up front is clearer than letting the parser report a syntax error.
         if choice.get("finish_reason") == "length":
-            raise LLMResponseError("模型输出被 max_tokens 截断，无法解析；请提高 max_tokens 或减少候选数")
+            raise LLMResponseError(
+                "model output was truncated by max_tokens and cannot be parsed; "
+                "raise max_tokens or reduce the candidate count"
+            )
 
         message = choice.get("message")
         if not isinstance(message, Mapping):
-            raise LLMResponseError("choices[0].message 缺失")
+            raise LLMResponseError("choices[0].message is missing")
         content = message.get("content")
         if not isinstance(content, str) or not content.strip():
-            raise LLMResponseError("choices[0].message.content 为空")
+            raise LLMResponseError("choices[0].message.content is empty")
         return content

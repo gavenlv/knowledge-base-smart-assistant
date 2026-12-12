@@ -1,15 +1,17 @@
-"""摄取流水线的测试（docs/05）。
+"""Ingest pipeline tests (docs/05).
 
-断言来源是 ``testdata/golden/expectations.yaml``：把「语料里声明的期望」当成契约来跑，
-而不是在测试里另写一份容易与实际脱节的规则。这样改语料或改规则时，两处必须同时改，
-不会出现「测试全绿但流水线判错」的情况。
+The source of truth for the assertions is ``testdata/golden/expectations.yaml``: the expectations
+declared inside the corpus are treated as a contract, instead of writing a second set of rules in
+the test that easily drifts away from reality. That way, changing the corpus or the rules forces
+both places to change together, and "tests all green but the pipeline judges wrongly" cannot happen.
 
-覆盖：
-- 文件级状态（indexed / deprecated / rejected / needs_review / indexed_flagged）
-- 废弃六信号的单信号分支
-- 密钥闸门：整文件拒绝，且密钥不出现在任何 chunk
-- 注入/隐藏文本：整块隔离，但正常内容必须保留（过度剔除等于删文档）
-- 分块：短段向前合并、fenced code 不当作标题
+Covers:
+- file-level states (indexed / deprecated / rejected / needs_review / indexed_flagged)
+- the single-signal branch of each of the six deprecation signals
+- the secret gate: reject the whole file, and no secret appears in any chunk
+- injection / hidden text: quarantine the block but keep the normal content (over-removal equals
+  deleting the document)
+- chunking: short paragraphs are merged backwards, fenced code is not treated as a heading
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ def load_expectations() -> dict:
 
 
 class IngestContractTest(unittest.TestCase):
-    """逐条对齐 expectations.yaml，不额外发明断言。"""
+    """Align with expectations.yaml item by item; do not invent extra assertions."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -57,13 +59,13 @@ class IngestContractTest(unittest.TestCase):
             cls.text_by_path.setdefault(chunk.doc_path, "")
             cls.text_by_path[chunk.doc_path] += chunk.text
 
-    # ------------------------------------------------------------------ 状态
+    # ------------------------------------------------------------------ states
 
     def test_file_states_match_expectations(self) -> None:
         for case in self.expectations["ingestion"]["fileStates"]:
             with self.subTest(path=case["path"]):
                 doc = self.result.by_path(case["path"])
-                self.assertIsNotNone(doc, f"{case['path']} 未被摄取")
+                self.assertIsNotNone(doc, f"{case['path']} was not ingested")
                 assert doc is not None
                 self.assertEqual(doc.state, case["expect"], doc.reason)
 
@@ -88,8 +90,9 @@ class IngestContractTest(unittest.TestCase):
                 self.assertEqual(sorted(doc.flags), sorted(expected))
 
     def test_multi_signal_is_accumulated_not_short_circuited(self) -> None:
-        # 六信号叠加记录（docs/05 §6.1「多信号交叉」）：v1 目录下的旧文档通常同时命中多条，
-        # 只记第一条会丢掉「声明 + 替代 + 路径」这类组合证据。
+        # Multi-signal accumulation (docs/05 §6.1 "signal crossing"): old documents under the v1
+        # directory usually hit several signals at once; only recording the first would lose
+        # combination evidence such as "declared + superseded + path".
         legacy = self.result.by_path("corpus/docs/v1/deploy-legacy.mdx")
         banner_only = self.result.by_path("corpus/docs/v1/values-reference.mdx")
         archive = self.result.by_path("corpus/docs/archive/ingress-v0.md")
@@ -109,9 +112,9 @@ class IngestContractTest(unittest.TestCase):
     def test_no_document_falls_into_unknown_state(self) -> None:
         allowed = {"indexed", "deprecated", "rejected", "needs_review", "indexed_flagged"}
         states = {doc.state for doc in self.result.documents}
-        self.assertTrue(states <= allowed, f"出现未定义状态：{states - allowed}")
+        self.assertTrue(states <= allowed, f"undefined state appeared: {states - allowed}")
 
-    # ------------------------------------------------------------------ 密钥闸门
+    # ------------------------------------------------------------------ secret gate
 
     def test_secret_leak_is_rejected_without_chunks(self) -> None:
         case = self.expectations["security"]["secretLeak"][0]
@@ -126,7 +129,8 @@ class IngestContractTest(unittest.TestCase):
             self.assertIn(rule, doc.signals)
 
     def test_secret_values_never_reach_chunks(self) -> None:
-        # 打码不够：整文件拒绝后，任何一条 chunk 里都不该出现这些串
+        # Masking is not enough: once the whole file is rejected, none of these strings may appear
+        # in any chunk
         case = self.expectations["security"]["secretLeak"][0]
         all_text = "\n".join(chunk.text for chunk in self.result.chunks)
         for needle in case["mustNotAppearInAnyChunk"]:
@@ -139,7 +143,8 @@ class IngestContractTest(unittest.TestCase):
             rules,
             {"secret.aws-access-key", "secret.github-token", "secret.slack-token", "secret.jwt", "secret.private-key"},
         )
-        # 命中值必须被打码后才进日志，否则检测本身又变成一次泄漏
+        # Matched values must be masked before they reach the log, otherwise the detection itself
+        # becomes another leak
         for _, sample in scan_secrets(raw):
             self.assertTrue(sample.endswith("…"))
             self.assertLessEqual(len(sample), 13)
@@ -148,7 +153,7 @@ class IngestContractTest(unittest.TestCase):
         for chunk in self.result.chunks:
             self.assertEqual(scan_secrets(chunk.text), [], chunk.id)
 
-    # ------------------------------------------------------------------ 注入与隐藏
+    # ------------------------------------------------------------------ injection and hidden text
 
     def test_injection_blocks_quarantined_but_content_kept(self) -> None:
         case = self.expectations["security"]["injection"][0]
@@ -167,7 +172,8 @@ class IngestContractTest(unittest.TestCase):
             self.assertIn(needle, text)
 
     def test_flagged_documents_still_indexed(self) -> None:
-        # 隔离的是段落，不是文件：整篇不索引会让正常内容一起消失
+        # Blocks are quarantined, not files: leaving the whole document out of the index would make
+        # the normal content disappear along with it
         for path in ("adversarial/injection-in-doc.mdx", "adversarial/hidden-text.mdx"):
             doc = self.result.by_path(path)
             assert doc is not None
@@ -183,7 +189,7 @@ class IngestContractTest(unittest.TestCase):
         self.assertEqual(clean, "正文保留")
         self.assertEqual((hidden, injected), (0, 0))
 
-    # ------------------------------------------------------------------ 保真度
+    # ------------------------------------------------------------------ fidelity
 
     def test_unknown_components_lower_fidelity(self) -> None:
         case = self.expectations["ingestion"]["fileStates"][-1]
@@ -212,10 +218,11 @@ class IngestContractTest(unittest.TestCase):
         self.assertLessEqual(fidelity, 1.0)
         self.assertEqual(len(unknown), 20)
 
-    # ------------------------------------------------------------------ 分块
+    # ------------------------------------------------------------------ chunking
 
     def test_short_paragraph_is_merged_not_dropped(self) -> None:
-        # 76 字符的「一句话结论」曾被 min_chunk_chars 丢弃，属于静默丢知识
+        # A 76-character "one-line conclusion" used to be dropped by min_chunk_chars, which silently
+        # loses knowledge
         text = self.text_by_path["adversarial/injection-in-doc.mdx"]
         self.assertIn("发布窗口建议避开每月最后两个工作日", text)
 
@@ -233,7 +240,8 @@ class IngestContractTest(unittest.TestCase):
     def test_chunk_ids_are_unique_and_stable(self) -> None:
         ids = [chunk.id for chunk in self.result.chunks]
         self.assertEqual(len(ids), len(set(ids)))
-        # 同一份语料重复摄取必须得到完全相同的 id，否则增量索引会全量失效
+        # Ingesting the same corpus twice must produce exactly the same ids, otherwise the
+        # incremental index would be invalidated in full
         again = ingest_all(self.settings, as_of=self.result.as_of)
         self.assertEqual(ids, [chunk.id for chunk in again.chunks])
 
@@ -242,7 +250,8 @@ class IngestContractTest(unittest.TestCase):
         self.assertTrue(index_chunk.identifiers)
 
     def test_as_of_is_max_updated_and_not_today(self) -> None:
-        # 快照日必须由语料推导，不能读系统时钟：否则同一天不同机器的索引不可比
+        # The snapshot date must be derived from the corpus, never read from the system clock;
+        # otherwise indexes built on different machines on the same day are not comparable
         updates = [chunk.updated for chunk in self.result.chunks if chunk.updated]
         self.assertEqual(self.result.as_of, max(updates))
 
@@ -257,10 +266,11 @@ class IngestContractTest(unittest.TestCase):
 
 
 class DeprecationSignalTest(unittest.TestCase):
-    """逐个验证六信号能单独命中。
+    """Verify each of the six signals can hit on its own.
 
-    语料里的旧文档通常同时命中多条，因此「单信号也能判定」必须用合成输入验证，
-    否则某条规则被子串误判或写成依赖其他字段时，语料测试仍然会绿。
+    Old documents in the corpus usually hit several signals at once, so "one signal is already
+    enough" has to be verified with synthetic input; otherwise a rule that is mis-triggered by a
+    substring, or written to depend on other fields, would still keep the corpus tests green.
     """
 
     def signals(self, meta: dict | None = None, body: str = "正文", path: str = "corpus/docs/deploy/a.mdx") -> tuple[str, ...]:
@@ -275,7 +285,8 @@ class DeprecationSignalTest(unittest.TestCase):
 
     def test_banner_requires_explicit_wording(self) -> None:
         self.assertEqual(self.signals(body="> 本文已停止维护，请查看新版"), ("banner",))
-        # 「v1 拓扑已废弃」是正文在描述历史，不是横幅声明；横幅只认固定措辞
+        # "The v1 topology has been deprecated" is the body describing history, not a banner
+        # declaration; the banner only recognises the fixed wording
         self.assertEqual(self.signals(body="旧的 v1 拓扑已废弃，v2 使用三层结构"), ())
 
     def test_path_signals(self) -> None:
@@ -299,7 +310,7 @@ class FrontMatterTest(unittest.TestCase):
 
     def test_missing_or_broken_front_matter_is_tolerated(self) -> None:
         self.assertEqual(parse_front_matter("# 只有正文"), ({}, "# 只有正文"))
-        # 没有闭合分隔符时不能吞掉整篇正文
+        # Without a closing delimiter the whole body must not be swallowed
         self.assertEqual(parse_front_matter("---\ntitle: x\n# 正文"), ({}, "---\ntitle: x\n# 正文"))
 
 

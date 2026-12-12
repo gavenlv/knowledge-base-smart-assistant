@@ -1,11 +1,12 @@
-"""重排流水线：按能力选档 + 降级（docs/10 §4.4 与 §6.1）。
+"""Rerank pipeline: tier selection by capability + degradation (docs/10 §4.4 and §6.1).
 
-两条必须遵守的规则：
+Two rules that must hold:
 
-1. **L1 失败直接到 L3，不经过 L2**。L1 已经超时的情况下再发一次更慢的 LLM 请求，
-   只会让首 token 延迟出现不可预测的尖刺；
-2. **降级对用户无感，但对系统可见**。每次降级都要通过 ``on_event`` 打点，
-   否则「每天都跑在 L3 上」这种静默劣化没人会发现。
+1. **L1 failure goes straight to L3, skipping L2**. Once L1 has timed out, firing another,
+   slower LLM request would only add unpredictable spikes to first-token latency;
+2. **Degradation is invisible to users but visible to the system**. Every degradation emits
+   through ``on_event``; otherwise silent decay such as "we have been running on L3 every day"
+   would go unnoticed.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from .types import Candidate, RankedCandidate, RerankUnavailable
 
 @dataclass(frozen=True)
 class RerankOutcome:
-    """一次重排的结果与来源。``degraded_from`` 非空表示发生过降级。"""
+    """Result of one rerank plus its origin. A non-empty ``degraded_from`` means degradation occurred."""
 
     tier: str
     degraded_from: str | None
@@ -66,7 +67,7 @@ class RerankPipeline:
 
         capability = self._capability.get() if self._capability else None
         degraded_from: str | None = None
-        detail: dict[str, str] = {"capability": capability.best_tier() if capability else "未探测"}
+        detail: dict[str, str] = {"capability": capability.best_tier() if capability else "not probed"}
 
         if self._l1 is not None and (capability is None or capability.rerank):
             try:
@@ -78,7 +79,8 @@ class RerankPipeline:
                 detail["l1_error"] = str(exc)[:200]
                 self._emit("rerank.degraded", {"from": "L1", "to": "L3", "reason": str(exc)[:200]})
 
-        # L1 已经失败（超时/端点异常）时不再尝试 L2：L2 更慢，只会把首 token 延迟翻倍
+        # Do not try L2 once L1 has failed (timeout/endpoint error): L2 is slower and would
+        # only double the first-token latency
         if degraded_from != "L1" and self._l2 is not None and (capability is None or capability.chat_json):
             try:
                 results = self._l2.rerank(query, pool)
@@ -102,9 +104,9 @@ class RerankPipeline:
 
 
 def describe(capability: Capability) -> str:
-    """给运维看的单行摘要。"""
-    flag = lambda ok: "可用" if ok else "不可用"  # noqa: E731
+    """Single-line summary for operators."""
+    flag = lambda ok: "available" if ok else "unavailable"  # noqa: E731
     return (
         f"rerank={flag(capability.rerank)} chat_json={flag(capability.chat_json)} "
-        f"→ 使用 {capability.best_tier()}"
+        f"-> using {capability.best_tier()}"
     )

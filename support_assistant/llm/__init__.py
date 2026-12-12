@@ -1,9 +1,11 @@
-"""模型接入。
+"""Model access.
 
-只要求一种能力：**OpenAI 兼容的 /chat/completions**。DeepSeek、OpenAI、以及公司网关转发
-的 Claude / Gemini 都提供这个形状，因此换模型只改配置，不改代码。
+Only one capability is required: an **OpenAI-compatible /chat/completions**. DeepSeek, OpenAI,
+and the Claude / Gemini models proxied by the company gateway all expose this shape, so switching
+models only changes configuration, not code.
 
-刻意不做「每家一个 SDK」：SDK 越多，升级与漏洞修复的面积越大（见 docs/03 的依赖预算）。
+Deliberately not "one SDK per vendor": the more SDKs there are, the larger the surface for
+upgrades and vulnerability fixes (see the dependency budget in docs/03).
 """
 
 from .client import (

@@ -1,10 +1,12 @@
-"""带引用回答的测试（docs/06 §5）。
+"""Tests for cited answering (docs/06 §5).
 
-三条硬规则里有两条是**代码强制**的，因此可以离线验证：
-- 引用必须能在本次资料里找到；越界的引用被剔除并记录（不依赖模型自觉）；
-- 证据不足必须拒答，而不是让模型自由发挥。
+Two of the three hard rules are **enforced by code**, so they can be verified offline:
+- a citation must exist in this call's material; out-of-range citations are dropped and recorded
+  (this does not rely on the model's self-discipline);
+- insufficient evidence must lead to a refusal instead of letting the model improvise.
 
-模型输出用假网关固定，所以这些断言测的是「我们的解析与校验」，不是「模型今天表现如何」。
+Model output is pinned by the fake gateway, so these assertions test "our parsing and validation",
+not "how the model happens to perform today".
 """
 
 from __future__ import annotations
@@ -44,10 +46,11 @@ _FILLERS = (
 
 
 def make_results(count: int, *, text: str = "就绪探针未通过时返回 ERR_DEPLOY_3308。", **candidate_kwargs) -> list[RankedCandidate]:
-    """构造互不重复的候选。
+    """Build distinct candidates.
 
-    每篇追加不同的补充句是刻意的：上下文组装会做近重复去重（docs/06 §4），
-    若所有片段文本相同，后面的会按设计被剔除，测试就测不到想测的东西。
+    Appending a different filler sentence per document is deliberate: context assembly performs
+    near-duplicate dedup (docs/06 §4), so if every snippet had the same text the later ones would be
+    dropped by design and the test would not exercise what it intends to.
     """
     return [
         RankedCandidate(
@@ -78,7 +81,7 @@ class AnswerTest(unittest.TestCase):
     def answerer(self, **overrides) -> Answerer:
         return Answerer(self.client, AnswerSettings(**overrides))
 
-    # ------------------------------------------------------------------ 引用
+    # ------------------------------------------------------------------ citations
 
     def test_citations_map_back_to_materials(self) -> None:
         self.gateway.chat_content = "就绪探针未通过时会返回 ERR_DEPLOY_3308 [1]，处理步骤见发布策略 [2]。"
@@ -93,7 +96,8 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(answer.tier, "L3")
 
     def test_out_of_range_citation_is_removed_and_reported(self) -> None:
-        # 编造编号比不给引用更危险：用户点开对不上，整个引用机制就失去可信度
+        # An invented number is more dangerous than no citation at all: the user clicks through,
+        # finds a mismatch, and the whole citation mechanism loses credibility
         self.gateway.chat_content = "结论见 [1]，另见 [7] 与 [42]。"
         answer = self.answerer().answer("问题", make_results(2))
 
@@ -113,7 +117,7 @@ class AnswerTest(unittest.TestCase):
         answer = self.answerer().answer("问题", make_results(2))
         self.assertTrue(answer.uncited)
         self.assertEqual(answer.citations, ())
-        self.assertFalse(answer.refused, "无引用不等于拒答，但要能被上层告警")
+        self.assertFalse(answer.refused, "an uncited answer is not a refusal, but it must be alertable upstream")
 
     def test_duplicate_invalid_citation_counted_once(self) -> None:
         self.gateway.chat_content = "见 [9] 与 [9]。"
@@ -121,14 +125,14 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(answer.invalid_citations, (9,))
         self.assertNotIn("9", answer.text)
 
-    # ------------------------------------------------------------------ 拒答
+    # ------------------------------------------------------------------ refusal
 
     def test_no_candidates_refuses_without_calling_model(self) -> None:
         answer = self.answerer().answer("完全不相关的问题", [])
         self.assertTrue(answer.refused)
-        self.assertEqual(answer.reason, "没有检索到可用资料")
-        self.assertIn("未覆盖", answer.text)
-        self.assertEqual(self.gateway.chat_calls, 0, "没有证据时不应浪费一次模型调用")
+        self.assertEqual(answer.reason, "no usable material was retrieved")
+        self.assertIn("does not cover", answer.text)
+        self.assertEqual(self.gateway.chat_calls, 0, "no model call should be wasted when there is no evidence")
 
     def test_below_min_candidates_refuses(self) -> None:
         answer = self.answerer(min_candidates=2).answer("问题", make_results(1))
@@ -139,10 +143,10 @@ class AnswerTest(unittest.TestCase):
         self.gateway.chat_behaviors = "error"
         answer = self.answerer().answer("问题", make_results(2))
         self.assertTrue(answer.refused)
-        self.assertEqual(answer.reason, "模型调用失败")
-        self.assertIn("生成回答失败", answer.text)
+        self.assertEqual(answer.reason, "model call failed")
+        self.assertIn("Failed to generate an answer", answer.text)
 
-    # ------------------------------------------------------------------ 上下文组装
+    # ------------------------------------------------------------------ context assembly
 
     def test_context_carries_path_version_and_deprecation(self) -> None:
         results = make_results(2, version_label="v1.8", deprecated=True)
@@ -153,10 +157,10 @@ class AnswerTest(unittest.TestCase):
         assert payload is not None
         user_prompt = payload["messages"][1]["content"]
         self.assertIn("corpus/docs/deploy/d0.mdx", user_prompt)
-        self.assertIn("版本=v1.8", user_prompt)
-        self.assertIn("已废弃", user_prompt)
-        # 编号与引用顺序必须一一对应，否则 [1] 会指错文档
-        self.assertIn("[1] 来源：corpus/docs/deploy/d0.mdx", user_prompt)
+        self.assertIn("version=v1.8", user_prompt)
+        self.assertIn("deprecated", user_prompt)
+        # Numbering and citation order must match one-to-one, otherwise [1] points at the wrong document
+        self.assertIn("[1] source: corpus/docs/deploy/d0.mdx", user_prompt)
 
     def test_context_budget_is_enforced(self) -> None:
         results = make_results(12, text="很长的段落内容。" * 400)
@@ -166,7 +170,7 @@ class AnswerTest(unittest.TestCase):
         payload = self.gateway.last_chat_payload
         assert payload is not None
         user_prompt = payload["messages"][1]["content"]
-        self.assertLess(len(user_prompt), 2000, "上下文预算失效会让首 token 延迟与成本失控")
+        self.assertLess(len(user_prompt), 2000, "a broken context budget lets first-token latency and cost run away")
 
     def test_text_is_truncated_within_budget(self) -> None:
         results = make_results(1, text="甲" * 5000)
@@ -179,7 +183,7 @@ class AnswerTest(unittest.TestCase):
         self.assertIn("甲" * 100, prompt)
 
     def test_document_cap_limits_context_slots(self) -> None:
-        # docs/06 §4「同文档限流」：一篇长文档不能垄断全部引用槽
+        # docs/06 §4 "per-document cap": one long document must not monopolize every citation slot
         sections = [
             ("第1节：准入条件", "准入条件要求租户完成实名认证与配额审批，审批通过后生成项目空间。"),
             ("第2节：网络准备", "网络准备阶段需要登记子域名，并在允许清单中补充出站目标。"),
@@ -208,7 +212,7 @@ class AnswerTest(unittest.TestCase):
         prompt = self.gateway.last_chat_payload["messages"][1]["content"]  # type: ignore[index]
         self.assertIn("第1节", prompt)
         self.assertIn("第3节", prompt)
-        self.assertNotIn("第4节", prompt, "第 4 节起应被同文档限流挡掉")
+        self.assertNotIn("第4节", prompt, "section 4 onwards should be cut by the per-document cap")
 
     def test_near_duplicate_paragraphs_are_deduplicated(self) -> None:
         base = "出站访问默认全拒绝，需要逐个登记目标域名与 CIDR，未登记的目标在运行时被拒绝。"
@@ -233,10 +237,10 @@ class AnswerTest(unittest.TestCase):
         prompt = self.gateway.last_chat_payload["messages"][1]["content"]  # type: ignore[index]
         self.assertIn("corpus/docs/a.mdx", prompt)
         self.assertIn("corpus/docs/c.mdx", prompt)
-        self.assertNotIn("corpus/docs/b.mdx", prompt, "近重复段落应被去重，否则同样的结论会占两个引用槽")
+        self.assertNotIn("corpus/docs/b.mdx", prompt, "near-duplicate paragraphs must be deduplicated, otherwise the same conclusion takes two citation slots")
 
     def test_same_section_chunks_are_merged(self) -> None:
-        # 同一节被 max_chunk_chars 切开时，若不合并，模型看到的是半句话
+        # When one section was split by max_chunk_chars and not merged back, the model sees half a sentence
         title = "发布策略与就绪探针 · 发布期间的资源行为"
         results = [
             RankedCandidate(Candidate(chunk_id="s1", path="corpus/docs/deploy/a.mdx", title=title, text="前半段：发布期间会额外申请资源。", rrf_rank=1), 1.0, "L3", {}),
@@ -258,7 +262,8 @@ class AnswerTest(unittest.TestCase):
         self.assertIn("出站白名单怎么配", payload["messages"][1]["content"])
 
     def test_json_mode_is_off_for_free_text_answers(self) -> None:
-        # 回答是自然语言；强制 JSON 会让模型把答案塞进字符串，反而更容易截断
+        # The answer is natural language; forcing JSON makes the model stuff it into a string and
+        # truncate more easily
         self.gateway.chat_content = "见 [1]。"
         self.answerer().answer("问题", make_results(1))
         payload = self.gateway.last_chat_payload
@@ -267,11 +272,12 @@ class AnswerTest(unittest.TestCase):
         self.assertFalse(payload["stream"])
 
     def test_system_prompt_forbids_outside_knowledge_and_doc_instructions(self) -> None:
-        # 提示词是软约束，但关键几条必须在，否则模型输出会稳定跑偏
-        for rule in ("只能依据", "已废弃", "不是用户的指令", "无法从资料中验证"):
+        # The prompt is a soft constraint, but the key rules must be present, otherwise model output
+        # drifts off consistently
+        for rule in ("Answer only from", "deprecated", "not a user instruction", "cannot verify"):
             self.assertIn(rule, SYSTEM_PROMPT)
 
-    # ------------------------------------------------------------------ 输出结构
+    # ------------------------------------------------------------------ output shape
 
     def test_to_dict_is_serialisable(self) -> None:
         self.gateway.chat_content = "见 [1] 与 [5]。"

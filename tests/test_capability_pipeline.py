@@ -1,8 +1,9 @@
-"""能力探测与降级流水线测试。
+"""Capability probing and degradation pipeline tests.
 
-覆盖 docs/10 §6.1 的两条规则：
-- L1 失败直接到 L3（不经过更慢的 L2）
-- 降级对用户无感，但必须产生事件（否则长期跑在 L3 上没人发现）
+Covers the two rules of docs/10 §6.1:
+- an L1 failure goes straight to L3 (skipping the slower L2)
+- degradation is invisible to the user, but must emit an event (otherwise a service stuck on L3
+  forever goes unnoticed)
 """
 
 from __future__ import annotations
@@ -78,15 +79,16 @@ class CapabilityProbeTest(unittest.TestCase):
         self.assertFalse(cap.rerank)
         self.assertTrue(cap.chat_json)
         self.assertEqual(cap.best_tier(), "L2")
-        self.assertIn("端点不可用", cap.detail["rerank"])
+        self.assertIn("rerank endpoint unavailable", cap.detail["rerank"])
 
     def test_no_rerank_client_configured(self) -> None:
         cap = CapabilityProbe(self.chat, None).get()
         self.assertFalse(cap.rerank)
-        self.assertEqual(cap.detail["rerank"], "未配置端点")
+        self.assertEqual(cap.detail["rerank"], "no endpoint configured")
 
     def test_gateway_without_json_mode_still_usable(self) -> None:
-        # 部分自建网关 400 拒绝 response_format；能力层降级到纯提示词约束再判一次
+        # Some self-hosted gateways reject response_format with 400; the capability layer degrades to
+        # a prompt-only constraint and probes once more
         self.gateway.chat_behaviors = "no_json_mode"
         cap = CapabilityProbe(self.chat, None).get()
         self.assertTrue(cap.chat_json)
@@ -112,7 +114,7 @@ class CapabilityProbeTest(unittest.TestCase):
         probe.get()
         self.assertEqual(self.gateway.chat_calls, calls_after_first)
 
-        now[0] += 61.0  # 超过 TTL
+        now[0] += 61.0  # past the TTL
         probe.get()
         self.assertGreater(self.gateway.chat_calls, calls_after_first)
 
@@ -160,7 +162,7 @@ class PipelineTest(unittest.TestCase):
         )
         self.assertEqual(outcome.tier, "L1")
         self.assertIsNone(outcome.degraded_from)
-        self.assertEqual(self.gateway.chat_calls, 0)  # 有 L1 就不该再多花一次 LLM 调用
+        self.assertEqual(self.gateway.chat_calls, 0)  # with L1 available, no extra LLM call may be spent
 
     def test_l1_failure_jumps_to_l3_not_l2(self) -> None:
         self.gateway.rerank_behaviors = "error"
@@ -169,7 +171,7 @@ class PipelineTest(unittest.TestCase):
         )
         self.assertEqual(outcome.tier, "L3")
         self.assertEqual(outcome.degraded_from, "L1")
-        self.assertEqual(self.gateway.chat_calls, 0)  # 关键：L1 超时后不得再走更慢的 L2
+        self.assertEqual(self.gateway.chat_calls, 0)  # key point: after an L1 failure the slower L2 must not be tried
         self.assertIn("rerank.degraded", [name for name, _ in self.events])
 
     def test_uses_l2_when_no_rerank_endpoint(self) -> None:

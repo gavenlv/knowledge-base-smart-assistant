@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>平台知识助手 · support-assistant</title>
+<title>Platform Knowledge Assistant · support-assistant</title>
 <style>
   :root {
     --bg: #f5f7fb;
@@ -23,7 +23,7 @@
     --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 8px 24px rgba(16, 24, 40, .06);
   }
   * { box-sizing: border-box; }
-  /* flex/grid 的 display 会盖掉 [hidden] 的默认 display:none，这里显式兜底 */
+  /* flex/grid `display` overrides the default `display:none` of [hidden], so force it here */
   [hidden] { display: none !important; }
   body {
     margin: 0;
@@ -72,6 +72,16 @@
   .banner.show { display: block; }
   .banner.error { background: var(--danger-soft); color: var(--danger); border: 1px solid #fecdca; }
   .banner.info { background: var(--accent-soft); color: #1d4ed8; border: 1px solid #c7d7fe; }
+  .chat-bar {
+    margin-top: 14px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+    font-size: 12px; color: var(--muted);
+  }
+  .chat-bar .hint { flex: 1; min-width: 200px; }
+  .chat-bar button {
+    border: 1px solid var(--line); background: var(--panel); border-radius: 8px;
+    padding: 5px 12px; font-size: 12px; color: var(--muted); cursor: pointer;
+  }
+  .chat-bar button:hover { border-color: var(--accent); color: var(--accent); }
   section.panel {
     background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
     padding: 18px 20px; margin-top: 18px; box-shadow: var(--shadow);
@@ -160,44 +170,49 @@
 <body>
 <header>
   <div class="wrap brand">
-    <h1>平台知识助手</h1>
+    <h1>Platform Knowledge Assistant</h1>
     <span class="sub">support-assistant.app.xxx</span>
     <div class="status">
       <span class="dot" id="health-dot"></span>
-      <span id="health-text">正在检查状态…</span>
+      <span id="health-text">Checking status...</span>
     </div>
   </div>
 </header>
 
 <main>
-  <div class="tabs" role="tablist" aria-label="模式">
-    <button role="tab" id="tab-ask" aria-selected="true">问答（带引用）</button>
-    <button role="tab" id="tab-search" aria-selected="false">仅检索</button>
-    <button role="tab" id="tab-jira" aria-selected="false">工单（Jira）</button>
+  <div class="tabs" role="tablist" aria-label="Modes">
+    <button role="tab" id="tab-ask" aria-selected="true">Ask with citations</button>
+    <button role="tab" id="tab-search" aria-selected="false">Search only</button>
+    <button role="tab" id="tab-jira" aria-selected="false">Tickets (Jira)</button>
   </div>
 
   <form class="search" id="search-form" autocomplete="off">
-    <input id="query" name="query" type="search" placeholder="输入错误码、配置字段或一句话问题，例如：ERR_NET_4150 怎么排查" aria-label="问题" required />
-    <button id="submit" type="submit">提问</button>
+    <input id="query" name="query" type="search" placeholder="Enter an error code, a config field, or a one-line question, e.g. how to triage ERR_NET_4150" aria-label="Question" required />
+    <button id="submit" type="submit">Ask</button>
   </form>
 
   <div class="chips" id="examples">
-    <button type="button">ERR_NET_4150 怎么排查</button>
-    <button type="button">resources.requests.cpu 怎么配</button>
-    <button type="button">v1 的 deploy.yaml 怎么写</button>
-    <button type="button">出站白名单怎么申请</button>
+    <button type="button">ERR_NET_4150</button>
+    <button type="button">resources.requests.cpu</button>
+    <button type="button">deploy.yaml for v1</button>
+    <button type="button">egress allowlist</button>
   </div>
 
   <div class="banner" id="banner" role="alert"></div>
+
+  <div class="chat-bar" id="chat-bar" hidden>
+    <span class="hint" id="chat-state"></span>
+    <button type="button" id="new-chat">New conversation</button>
+  </div>
 
   <section class="panel" id="answer-panel" hidden>
     <div class="meta" id="answer-meta"></div>
     <div class="answer-text" id="answer-text"></div>
     <ul class="citations" id="citations"></ul>
     <div class="feedback" id="feedback" hidden>
-      <span>这个回答有帮助吗？</span>
-      <button type="button" data-rating="1">有帮助</button>
-      <button type="button" data-rating="-1">没帮助</button>
+      <span>Was this answer helpful?</span>
+      <button type="button" data-rating="1">Helpful</button>
+      <button type="button" data-rating="-1">Not helpful</button>
       <span id="feedback-result"></span>
     </div>
   </section>
@@ -212,20 +227,20 @@
       <label class="switch">
         <input type="checkbox" id="jira-toggle" />
         <span class="slider"></span>
-        <span class="switch-label">工单系统</span>
+        <span class="switch-label">Ticket system</span>
       </label>
       <span class="hint" id="jira-state"></span>
     </div>
     <div class="meta" id="jira-meta"></div>
     <div class="jira-actions">
-      <button type="button" id="jira-sync">同步工单</button>
-      <span class="hint">同步只生成草稿；点「确认回复」后才会写入 Jira。</span>
+      <button type="button" id="jira-sync">Sync tickets</button>
+      <span class="hint">Syncing only creates drafts; nothing is written to Jira until you click "Confirm reply".</span>
     </div>
     <ul class="results" id="jira-drafts"></ul>
   </section>
 
   <footer>
-    请求 ID：<code id="request-id">—</code> · 引用与文档链接必须可回溯；废弃文档会显式标注。
+    Request ID: <code id="request-id">-</code> · Citations and document links must be traceable; deprecated documents are explicitly flagged.
   </footer>
 </main>
 
@@ -234,7 +249,7 @@
   "use strict";
 
   const $ = (id) => document.getElementById(id);
-  const state = { mode: "ask", lastRequestId: null, lastChunkIds: [], jira: null };
+  const state = { mode: "ask", lastRequestId: null, lastChunkIds: [], jira: null, conversationId: null };
 
   function setBanner(text, kind) {
     const banner = $("banner");
@@ -261,15 +276,15 @@
     try {
       const data = await request("/healthz");
       const parts = [];
-      parts.push(data.chunks + " 段 / " + data.documents + " 篇");
-      parts.push("快照 " + data.as_of);
-      parts.push(data.answer.enabled ? ("回答：" + data.answer.model) : "回答：未配置 Key");
+      parts.push(data.chunks + " chunks / " + data.documents + " docs");
+      parts.push("Snapshot " + data.as_of);
+      parts.push(data.answer.enabled ? ("Answer: " + data.answer.model) : "Answer: no key configured");
       if (data.vector.indexed) {
-        parts.push("向量：" + data.vector.dim + " 维");
+        parts.push("Vectors: " + data.vector.dim + " dims");
       } else {
-        parts.push("向量：未启用");
+        parts.push("Vectors: disabled");
       }
-      if (data.jira) parts.push(data.jira.enabled ? "工单：已开启" : "工单：已关闭");
+      if (data.jira) parts.push(data.jira.enabled ? "Tickets: on" : "Tickets: off");
       $("health-text").textContent = parts.join(" · ");
       state.jira = data.jira || null;
       applyJiraState();
@@ -277,7 +292,7 @@
       dot.className = "dot " + (data.status === "ok" ? "ok" : "bad");
     } catch (error) {
       $("health-dot").className = "dot bad";
-      $("health-text").textContent = "服务不可用：" + error.message;
+      $("health-text").textContent = "Service unavailable: " + error.message;
     }
   }
 
@@ -288,7 +303,7 @@
     return span;
   }
 
-  // 文档里的 URL 属于不可信内容：只允许 http(s)，防止 javascript: 之类的伪协议被点击触发
+  // URLs inside documents are untrusted content: allow http(s) only, so pseudo-protocols such as javascript: can never be triggered by a click
   function safeUrl(value) {
     if (!value) return "";
     try {
@@ -300,20 +315,20 @@
   }
 
   function tierLabel(tier) {
-    if (tier === "L1") return "L1 专用精排";
-    if (tier === "L2") return "L2 模型重排";
-    return "L3 结构化排序";
+    if (tier === "L1") return "L1 dedicated rerank";
+    if (tier === "L2") return "L2 model rerank";
+    return "L3 structured ranking";
   }
 
   function vectorText(vector) {
     if (!vector) return "";
     const map = {
-      used: "语义召回已启用",
-      disabled: "语义召回未配置",
-      no_index: "语义召回未建索引",
-      no_client: "语义召回未装配",
-      index_mismatch: "语义召回维度不一致，已跳过",
-      embed_error: "语义召回本次失败，已跳过"
+      used: "Semantic recall on",
+      disabled: "Semantic recall not configured",
+      no_index: "Semantic recall index missing",
+      no_client: "Semantic recall not wired",
+      index_mismatch: "Semantic recall dimension mismatch, skipped",
+      embed_error: "Semantic recall failed this run, skipped"
     };
     return map[vector.state] || vector.state || "";
   }
@@ -321,21 +336,21 @@
   function renderMeta(container, stats) {
     container.textContent = "";
     container.appendChild(badge(tierLabel(stats.tier), "tier"));
-    if (stats.degraded_from) container.appendChild(badge("由 " + stats.degraded_from + " 降级", "warn"));
+    if (stats.degraded_from) container.appendChild(badge("Degraded from " + stats.degraded_from, "warn"));
     const vector = vectorText(stats.vector);
     if (vector) container.appendChild(badge(vector, stats.vector && stats.vector.state === "used" ? "ok" : "muted"));
     const meta = document.createElement("span");
-    meta.textContent = "返回 " + stats.returned + " / 候选 " + stats.candidates + " · " + stats.took_ms + " ms";
+    meta.textContent = "Returned " + stats.returned + " / candidates " + stats.candidates + " · " + stats.took_ms + " ms";
     container.appendChild(meta);
   }
 
-  function renderAnswer(answer) {
+  function renderAnswer(answer, retrieval) {
     const panel = $("answer-panel");
     const text = $("answer-text");
     text.textContent = "";
     panel.hidden = false;
 
-    // 只把 [n] 渲染成标记，其余文本一律走 textContent，杜绝文档内容里的 HTML 被执行
+    // Render only [n] as markup; everything else goes through textContent so HTML inside documents is never executed
     const pattern = /\[(\d{1,2})\]/g;
     let cursor = 0;
     let match;
@@ -368,9 +383,9 @@
       }
       body.appendChild(title);
       if (citation.deprecated) body.appendChild(document.createTextNode(" "));
-      if (citation.deprecated) body.appendChild(badge("已废弃", "warn"));
+      if (citation.deprecated) body.appendChild(badge("Deprecated", "warn"));
       if (citation.version_label) body.appendChild(document.createTextNode(" "));
-      if (citation.version_label) body.appendChild(badge("版本 " + citation.version_label, "muted"));
+      if (citation.version_label) body.appendChild(badge("Version " + citation.version_label, "muted"));
       const path = document.createElement("div");
       path.className = "path";
       path.textContent = citation.path;
@@ -380,10 +395,14 @@
     });
 
     const notes = [];
-    if (answer.refused) notes.push("未生成回答：" + (answer.reason || "证据不足"));
-    if (answer.uncited && !answer.refused) notes.push("回答未包含引用，可信度存疑");
+    if (answer.refused) notes.push("No answer generated: " + (answer.reason || "insufficient evidence"));
+    if (answer.uncited && !answer.refused) notes.push("This answer has no citations, so its reliability is doubtful");
     if (answer.invalid_citations && answer.invalid_citations.length) {
-      notes.push("已剔除越界引用：" + answer.invalid_citations.join(", "));
+      notes.push("Out-of-range citations removed: " + answer.invalid_citations.join(", "));
+    }
+    // A follow-up is searched under a rewritten query: show it, otherwise the citations look unrelated
+    if (retrieval && retrieval.rewritten) {
+      notes.push("Follow-up resolved to: " + retrieval.query);
     }
     if (notes.length) {
       const note = document.createElement("div");
@@ -395,6 +414,27 @@
     $("feedback").hidden = !answer.citations || answer.citations.length === 0;
   }
 
+  // The conversation bar shows that the next question will reuse this one; memory is never silent
+  function renderChatState(payload) {
+    const bar = $("chat-bar");
+    if (!state.conversationId) {
+      bar.hidden = true;
+      return;
+    }
+    bar.hidden = false;
+    const parts = ["Continuing this conversation"];
+    if (payload && typeof payload.history_turns === "number") {
+      parts.push(payload.history_turns + (payload.history_turns === 1 ? " earlier turn" : " earlier turns"));
+    }
+    $("chat-state").textContent = parts.join(" · ");
+  }
+
+  function startNewConversation() {
+    state.conversationId = null;
+    renderChatState(null);
+    setBanner("New conversation started. Follow-up questions will not use the previous one.", "info");
+  }
+
   function renderResults(items) {
     const panel = $("results-panel");
     const list = $("results");
@@ -404,7 +444,7 @@
     if (!items.length) {
       const empty = document.createElement("div");
       empty.className = "empty";
-      empty.textContent = "没有检索到相关资料。可以补充错误码、服务名或完整配置字段再试。";
+      empty.textContent = "No matching documents found. Try adding an error code, a service name, or a full config field.";
       list.appendChild(empty);
       return;
     }
@@ -432,9 +472,9 @@
       }
       head.appendChild(title);
 
-      if (item.doc.deprecated) head.appendChild(badge("已废弃", "warn"));
-      if (item.flags && item.flags.includes("low_fidelity")) head.appendChild(badge("保真度低", "warn"));
-      if (item.doc.version_label) head.appendChild(badge("版本 " + item.doc.version_label, "muted"));
+      if (item.doc.deprecated) head.appendChild(badge("Deprecated", "warn"));
+      if (item.flags && item.flags.includes("low_fidelity")) head.appendChild(badge("Low fidelity", "warn"));
+      if (item.doc.version_label) head.appendChild(badge("Version " + item.doc.version_label, "muted"));
 
       const score = document.createElement("span");
       score.className = "score";
@@ -451,7 +491,7 @@
         const details = document.createElement("details");
         details.className = "snippet";
         const summary = document.createElement("summary");
-        summary.textContent = "展开原文片段";
+        summary.textContent = "Show snippet";
         const body = document.createElement("p");
         body.textContent = item.text;
         details.appendChild(summary);
@@ -469,23 +509,31 @@
 
     setBanner("");
     $("submit").disabled = true;
-    $("submit").textContent = state.mode === "ask" ? "生成中…" : "检索中…";
+    $("submit").textContent = state.mode === "ask" ? "Generating..." : "Searching...";
 
     try {
-      const payload = await request(state.mode === "ask" ? "/v1/ask" : "/v1/search", {
+      // Ask mode uses /v1/chat so the next question can lean on this one; search stays stateless
+      const isAsk = state.mode === "ask";
+      const body = { query: query, top_k: 8 };
+      if (isAsk && state.conversationId) body.conversation_id = state.conversationId;
+      const payload = await request(isAsk ? "/v1/chat" : "/v1/search", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: query, top_k: 8 })
+        body: JSON.stringify(body)
       });
       state.lastRequestId = payload.request_id || null;
       state.lastChunkIds = (payload.items || []).map((item) => item.chunk_id).filter(Boolean);
       $("feedback-result").textContent = "";
       $("feedback").hidden = true;
 
-      if (state.mode === "ask" && payload.answer) {
+      if (isAsk && payload.answer) {
+        if (payload.conversation_id) {
+          state.conversationId = payload.conversation_id;
+          renderChatState(payload);
+        }
         $("answer-panel").hidden = true;
         renderMeta($("answer-meta"), payload.stats);
-        renderAnswer(payload.answer);
+        renderAnswer(payload.answer, payload.retrieval_query);
       } else {
         $("answer-panel").hidden = true;
       }
@@ -493,13 +541,20 @@
       renderResults(payload.items || []);
     } catch (error) {
       if (error.code === "model_unavailable") {
-        setBanner("当前未配置 LLM Key，只能使用「仅检索」。管理员在 config/settings.local.yaml 填 llm.api_key 后即可启用问答。", "info");
+        setBanner("No LLM key is configured, so only Search is available. An admin can enable Ask by setting llm.api_key in config/settings.local.yaml.", "info");
+      } else if (error.code === "chat_disabled") {
+        setBanner("Conversation memory is turned off on this deployment, so follow-up questions are not supported.", "info");
+      } else if (error.code === "conversation_not_found") {
+        // The transcript is gone (deleted or expired): start a new one instead of failing the question
+        state.conversationId = null;
+        renderChatState(null);
+        setBanner("The previous conversation is no longer available, so this question would start a new one. Ask again to send it.", "info");
       } else {
         setBanner(error.message, "error");
       }
     } finally {
       $("submit").disabled = false;
-      $("submit").textContent = state.mode === "ask" ? "提问" : "检索";
+      $("submit").textContent = state.mode === "ask" ? "Ask" : "Search";
     }
   }
 
@@ -512,22 +567,24 @@
     $("search-form").hidden = isJira;
     $("examples").hidden = isJira;
     $("jira-panel").hidden = !isJira;
+    // Memory only applies to Ask: Search is stateless, and the ticket panel has its own flow
+    $("chat-bar").hidden = isJira || mode === "search" || !state.conversationId;
     if (isJira) {
       $("answer-panel").hidden = true;
       $("results-panel").hidden = true;
       applyJiraState();
       loadDrafts();
     } else {
-      $("submit").textContent = mode === "ask" ? "提问" : "检索";
+      $("submit").textContent = mode === "ask" ? "Ask" : "Search";
       if (mode === "search") $("answer-panel").hidden = true;
     }
   }
 
-  // ---------------------------------------------------------------- Jira 工单
+  // ------------------------------------------------------------- Jira tickets
 
-  const DRAFT_STATUS = { draft: "待确认", sent: "已回复", rejected: "已忽略", failed: "失败" };
+  const DRAFT_STATUS = { draft: "Pending review", sent: "Replied", rejected: "Ignored", failed: "Failed" };
 
-  // 开关状态全部来自 /healthz 的 jira 段：enabled=运行期开关，configured=凭据是否齐全
+  // All switch state comes from the jira section of /healthz: enabled = runtime switch, configured = credentials present
   function applyJiraState() {
     const jira = state.jira || {};
     const toggle = $("jira-toggle");
@@ -535,12 +592,12 @@
     toggle.disabled = !jira.configured;
     $("jira-sync").disabled = !jira.enabled;
     if (!jira.configured) {
-      $("jira-state").textContent = "未配置：需要 jira.base_url 与 secrets 中的 jira.api_token，无法打开";
+      $("jira-state").textContent = "Not configured: requires jira.base_url and jira.api_token in secrets, cannot be enabled";
     } else if (jira.enabled) {
-      $("jira-state").textContent = "已开启 · 同步只生成草稿" +
-        (jira.auto_send ? "（自动回复策略已开启）" : "，确认后才回复");
+      $("jira-state").textContent = "On · syncing only creates drafts" +
+        (jira.auto_send ? " (auto-reply policy is enabled)" : ", replies are sent only after confirmation");
     } else {
-      $("jira-state").textContent = "已关闭 · 不会读取或回复任何工单";
+      $("jira-state").textContent = "Off · no tickets are read or replied to";
     }
   }
 
@@ -555,12 +612,12 @@
         body: JSON.stringify({ enabled: target })
       });
       state.jira = data.jira;
-      setBanner(target ? "工单系统已打开。" : "工单系统已关闭：不会读取或回复任何工单。", "info");
+      setBanner(target ? "Ticket system is on." : "Ticket system is off: no tickets are read or replied to.", "info");
       await loadDrafts();
     } catch (error) {
       setBanner(error.message, "error");
     } finally {
-      applyJiraState();   // 失败时按服务端状态回滚，避免界面和服务不一致
+      applyJiraState();   // roll back to the server state on failure so the UI and the service never disagree
     }
   }
 
@@ -572,31 +629,31 @@
     if (state.jira && state.jira.configured && !state.jira.enabled) {
       const empty = document.createElement("div");
       empty.className = "empty";
-      empty.textContent = "工单系统已关闭。打开上方开关后可同步工单。";
+      empty.textContent = "Ticket system is off. Turn on the switch above to sync tickets.";
       list.appendChild(empty);
       return;
     }
     try {
       const data = await request("/v1/jira/drafts?limit=30");
       const pending = data.drafts.filter((draft) => draft.status === "draft").length;
-      meta.appendChild(badge("待确认 " + pending, pending ? "warn" : "muted"));
+      meta.appendChild(badge("Pending review " + pending, pending ? "warn" : "muted"));
       const total = document.createElement("span");
-      total.textContent = "共 " + data.count + " 条草稿";
+      total.textContent = data.count + " drafts in total";
       meta.appendChild(total);
 
       if (!data.drafts.length) {
         const empty = document.createElement("div");
         empty.className = "empty";
-        empty.textContent = "还没有草稿。点「同步工单」从 Jira 拉取未完成工单并生成建议回复。";
+        empty.textContent = "No drafts yet. Click \"Sync tickets\" to pull open tickets from Jira and generate suggested replies.";
         list.appendChild(empty);
         return;
       }
       data.drafts.forEach(renderDraft);
     } catch (error) {
       if (error.code === "jira_disabled") {
-        setBanner("工单系统已关闭：打开上方开关后可同步工单。", "info");
+        setBanner("Ticket system is off: turn on the switch above to sync tickets.", "info");
       } else if (error.code === "jira_unavailable") {
-        setBanner("工单对接未配置：在 config/settings.local.yaml 填 jira.base_url，并在 config/secrets.yaml 填 jira.api_token。", "info");
+        setBanner("Jira integration is not configured: set jira.base_url in config/settings.local.yaml and jira.api_token in config/secrets.yaml.", "info");
       } else {
         setBanner(error.message, "error");
       }
@@ -627,7 +684,7 @@
     head.appendChild(title);
     head.appendChild(badge(DRAFT_STATUS[draft.status] || draft.status,
       draft.status === "sent" ? "ok" : (draft.status === "draft" ? "tier" : "muted")));
-    if (draft.auto_send) head.appendChild(badge("满足自动发送条件", "ok"));
+    if (draft.auto_send) head.appendChild(badge("Meets auto-send criteria", "ok"));
     li.appendChild(head);
 
     const meta = document.createElement("div");
@@ -638,14 +695,14 @@
     if (draft.blockers && draft.blockers.length) {
       const blockers = document.createElement("div");
       blockers.className = "blockers";
-      blockers.textContent = "需人工判断：" + draft.blockers.join("、");
+      blockers.textContent = "Needs human review: " + draft.blockers.join(", ");
       li.appendChild(blockers);
     }
 
     const details = document.createElement("details");
     details.className = "snippet";
     const summary = document.createElement("summary");
-    summary.textContent = "查看回复草稿";
+    summary.textContent = "View reply draft";
     const body = document.createElement("p");
     body.textContent = draft.body || "";
     details.appendChild(summary);
@@ -660,19 +717,19 @@
       confirm.className = "primary";
       confirm.dataset.action = "confirm";
       confirm.dataset.id = draft.id;
-      confirm.textContent = "确认回复";
+      confirm.textContent = "Confirm reply";
       const reject = document.createElement("button");
       reject.type = "button";
       reject.dataset.action = "reject";
       reject.dataset.id = draft.id;
-      reject.textContent = "忽略";
+      reject.textContent = "Ignore";
       actions.appendChild(confirm);
       actions.appendChild(reject);
       li.appendChild(actions);
     } else if (draft.error) {
       const error = document.createElement("div");
       error.className = "blockers";
-      error.textContent = "备注：" + draft.error;
+      error.textContent = "Note: " + draft.error;
       li.appendChild(error);
     }
     $("jira-drafts").appendChild(li);
@@ -681,29 +738,29 @@
   async function syncJira() {
     const button = $("jira-sync");
     button.disabled = true;
-    button.textContent = "同步中…";
+    button.textContent = "Syncing...";
     try {
-      // 界面永远不请求 auto_send：自动发送只能由配置 + 后端策略决定
+      // The UI never requests auto_send: auto-sending is decided by config plus backend policy only
       const data = await request("/v1/jira/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ limit: 10 })
       });
       setBanner(
-        "同步完成：扫描 " + data.scanned + " 张，生成 " + data.created +
-        " 条草稿（跳过 " + data.skipped.length + " 张，自动发送 " + data.sent + " 条）",
+        "Sync complete: scanned " + data.scanned + ", created " + data.created +
+        " drafts (skipped " + data.skipped.length + ", auto-sent " + data.sent + ")",
         "info"
       );
       await loadDrafts();
     } catch (error) {
       if (error.code === "jira_disabled") {
-        setBanner("工单系统已关闭：打开上方开关后再同步。", "info");
+        setBanner("Ticket system is off: turn on the switch above and sync again.", "info");
         loadHealth();
       } else {
         setBanner(error.message, "error");
       }
     } finally {
-      button.textContent = "同步工单";
+      button.textContent = "Sync tickets";
       applyJiraState();
     }
   }
@@ -714,7 +771,7 @@
     if (!id) return;
 
     if (action === "reject") {
-      const reason = window.prompt("忽略原因（可选，便于后续改进）", "") || "";
+      const reason = window.prompt("Reason for ignoring (optional, helps future improvements)", "") || "";
       button.disabled = true;
       try {
         await request("/v1/jira/drafts/" + id + "/reject", {
@@ -722,7 +779,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ reason: reason })
         });
-        setBanner("已忽略该草稿，不会回复到 Jira。", "info");
+        setBanner("Draft ignored. Nothing was posted back to Jira.", "info");
         await loadDrafts();
       } catch (error) {
         setBanner(error.message, "error");
@@ -732,19 +789,19 @@
     }
 
     button.disabled = true;
-    button.textContent = "发送中…";
+    button.textContent = "Sending...";
     try {
       await request("/v1/jira/drafts/" + id + "/confirm", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ confirm: true })
       });
-      setBanner("已回复到 Jira。", "info");
+      setBanner("Replied to Jira.", "info");
       await loadDrafts();
     } catch (error) {
       setBanner(error.message, "error");
       button.disabled = false;
-      button.textContent = "确认回复";
+      button.textContent = "Confirm reply";
     }
   }
 
@@ -760,13 +817,14 @@
           chunk_ids: state.lastChunkIds
         })
       });
-      $("feedback-result").textContent = "已记录，谢谢";
+      $("feedback-result").textContent = "Recorded, thank you";
     } catch (error) {
-      $("feedback-result").textContent = "提交失败：" + error.message;
+      $("feedback-result").textContent = "Submission failed: " + error.message;
     }
   }
 
   $("search-form").addEventListener("submit", run);
+  $("new-chat").addEventListener("click", startNewConversation);
   $("tab-ask").addEventListener("click", () => setMode("ask"));
   $("tab-search").addEventListener("click", () => setMode("search"));
   $("examples").addEventListener("click", (event) => {
@@ -783,7 +841,7 @@
   });
   $("tab-jira").addEventListener("click", () => setMode("jira"));
   $("jira-sync").addEventListener("click", syncJira);
-  // 草稿列表是动态渲染的，用事件委托而不是逐个绑定
+  // The draft list is rendered dynamically, so use event delegation instead of binding every item
   $("jira-drafts").addEventListener("click", (event) => {
     const button = event.target.closest("button[data-action]");
     if (button) actOnDraft(button);

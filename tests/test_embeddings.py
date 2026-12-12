@@ -1,10 +1,12 @@
-"""嵌入客户端测试（docs/10 §2.1 / §2.3）。
+"""Embedding client tests (docs/10 §2.1 / §2.3).
 
-覆盖四类真正会出问题的地方：
-- 批量与顺序：返回顺序必须按 ``index`` 还原，否则向量会和 chunk 张冠李戴；
-- 归一化：存进索引的必须是单位向量，否则点积不等于余弦；
-- 维度不一致：配置已知维度、同端点两次返回不同维度，都必须报错而不是硬算；
-- 网关异常：非 2xx、缺少 data、少一条，都必须收敛成可降级的错误。
+Covers four things that really do break:
+- batching and order: the returned order must be restored by ``index``, otherwise vectors get
+  attached to the wrong chunk;
+- normalization: only unit vectors may be stored in the index, otherwise a dot product is not a cosine;
+- dimension inconsistency: a configured known dimension, and one endpoint returning two different
+  dimensions, must both raise instead of computing anyway;
+- gateway failures: non-2xx, missing data, one entry short -- all must collapse into a degradable error.
 """
 
 from __future__ import annotations
@@ -85,7 +87,7 @@ class EmbeddingClientTest(unittest.TestCase):
     def test_configured_dim_mismatch_is_rejected(self) -> None:
         with self.assertRaises(LLMResponseError) as context:
             self.client(dim=8).embed(["x"])
-        self.assertIn("维度", str(context.exception))
+        self.assertIn("dimensions do not match configuration", str(context.exception))
 
     def test_gateway_error_surfaces_as_llm_error(self) -> None:
         self.gateway.embeddings_behaviors = "error"
@@ -100,11 +102,11 @@ class EmbeddingClientTest(unittest.TestCase):
 
     def test_response_dimension_drift_is_rejected(self) -> None:
         client = self.client()
-        client.embed(["first"])  # 锁定维度
+        client.embed(["first"])  # lock the dimension
         self.gateway.embeddings_behaviors = "dim"
         with self.assertRaises(LLMResponseError) as context:
             client.embed(["second"])
-        self.assertIn("维度", str(context.exception))
+        self.assertIn("inconsistent vector dimensions", str(context.exception))
 
     def test_normalize_and_cosine(self) -> None:
         self.assertEqual(normalize([0.0, 0.0]), [0.0, 0.0])
@@ -148,7 +150,7 @@ class EmbeddingSettingsTest(unittest.TestCase):
         self.assertEqual(settings.embed.model, "embed-test")
         self.assertEqual(settings.embed.dim, 8)
         self.assertEqual(settings.embed.batch_size, 4)
-        # 未单独配嵌入 Key 时复用 LLM Key，避免同一条密钥维护两份
+        # Without a separate embedding key the LLM key is reused, so one secret is maintained once
         self.assertEqual(settings.embed.resolved_api_key(), "sk-local")
         self.assertEqual(settings.embed.base_url, "http://127.0.0.1:9/v1")
         self.assertEqual(settings.store.kind, "json")

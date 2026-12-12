@@ -1,7 +1,8 @@
-"""按环境变量装配重排流水线。
+"""Assemble the rerank pipeline from environment variables.
 
-存在的意义只有一个：**换模型不改代码**。本地指向 DeepSeek，预发/生产指向网关，
-差别只在几个环境变量（见 ``llm/config.py`` 的模块文档）。
+It exists for exactly one reason: **swap models without touching code**. Locally it points at
+DeepSeek, in staging/production it points at the gateway; the difference is a few environment
+variables (see the module docs of ``llm/config.py``).
 """
 
 from __future__ import annotations
@@ -18,10 +19,11 @@ from .pipeline import RerankPipeline
 
 
 def build_from_settings(settings: Settings, as_of: date, *, probe_ttl_s: float = 86400.0) -> RerankPipeline:
-    """按配置装配三档 + 能力探测。
+    """Assemble the three tiers plus the capability probe from configuration.
 
-    ``rerank.l1.url`` 为空时不实例化 L1，探测结论直接是「未配置端点」，链路走 L2；
-    ``rerank.l2.enabled=false`` 时连 L2 也不装，链路直接是 L3（纯检索模式）。
+    When ``rerank.l1.url`` is empty, L1 is not instantiated and the probe concludes
+    "no endpoint configured", so the chain uses L2; when ``rerank.l2.enabled=false``
+    L2 is not installed either and the chain is L3 only (pure retrieval mode).
     """
     chat = ChatClient(settings.llm.to_model_config())
 
@@ -49,5 +51,5 @@ def build_from_settings(settings: Settings, as_of: date, *, probe_ttl_s: float =
 
 
 def build_pipeline(as_of: date, *, probe_ttl_s: float = 86400.0) -> RerankPipeline:
-    """从本地配置/环境变量装配（脚本与 CI 用）。"""
+    """Assemble from local configuration/environment variables (used by scripts and CI)."""
     return build_from_settings(Settings.load(), as_of, probe_ttl_s=probe_ttl_s)

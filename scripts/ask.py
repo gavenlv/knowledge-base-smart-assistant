@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""端到端问答：检索 → 重排 → 带引用回答。
+"""End-to-end question answering: retrieve -> rerank -> answer with citations.
 
-用法：
-    python scripts/build_index.py                  # 先建索引（不需要 Key）
-    python scripts/ask.py "ERR_DEPLOY_3308 怎么排查"
-    python scripts/ask.py "resources.cpu 还能用吗" --search-only
-    python scripts/ask.py "出站白名单怎么配" --top 5 --show-breakdown
+Usage:
+    python scripts/build_index.py                  # build the index first (no key needed)
+    python scripts/ask.py "how do I troubleshoot ERR_DEPLOY_3308"
+    python scripts/ask.py "is resources.cpu still usable" --search-only
+    python scripts/ask.py "how do I configure the egress allowlist" --top 5 --show-breakdown
 
-没有配置 API Key 时仍可运行：会走纯检索（L3），只返回命中的文档，不生成回答。
+It still runs without an API key: it falls back to pure retrieval (L3) and only returns the matching
+documents without generating an answer.
 """
 
 from __future__ import annotations
@@ -31,17 +32,17 @@ from support_assistant.vector_index import VectorIndex  # noqa: E402
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="平台知识库问答")
-    parser.add_argument("question", help="问题")
-    parser.add_argument("--top", type=int, default=8, help="返回文档数")
-    parser.add_argument("--search-only", action="store_true", help="只检索，不生成回答")
-    parser.add_argument("--show-breakdown", action="store_true", help="打印每条的分数构成")
+    parser = argparse.ArgumentParser(description="platform knowledge base question answering")
+    parser.add_argument("question", help="question")
+    parser.add_argument("--top", type=int, default=8, help="number of documents to return")
+    parser.add_argument("--search-only", action="store_true", help="retrieve only, do not generate an answer")
+    parser.add_argument("--show-breakdown", action="store_true", help="print the score breakdown of every hit")
     args = parser.parse_args()
 
     settings = Settings.load()
     index_path = settings.ingest.index_path
     if not index_path.exists():
-        print(f"索引不存在：{index_path}\n请先运行：python scripts/build_index.py")
+        print(f"index not found: {index_path}\nrun this first: python scripts/build_index.py")
         return 2
 
     vectors = None
@@ -53,15 +54,15 @@ def main() -> int:
     service = SearchService(index, pipeline, settings.retrieval, embedder=embedder)
 
     outcome, vector_info = service.search_with_meta(args.question, top_k=args.top)
-    tier_note = outcome.tier + (f"（由 {outcome.degraded_from} 降级）" if outcome.degraded_from else "")
-    print(f"问题：{args.question}")
+    tier_note = outcome.tier + (f" (degraded from {outcome.degraded_from})" if outcome.degraded_from else "")
+    print(f"question: {args.question}")
     vector_note = vector_info["state"]
     if vector_info.get("detail"):
-        vector_note += f"（{vector_info['detail']}）"
-    print(f"档位：{tier_note}   候选：{len(index)} chunks   向量：{vector_note}\n")
+        vector_note += f" ({vector_info['detail']})"
+    print(f"tier: {tier_note}   candidates: {len(index)} chunks   vectors: {vector_note}\n")
 
     for rank, item in enumerate(outcome.results, start=1):
-        flag = " [废弃]" if item.candidate.deprecated else ""
+        flag = " [deprecated]" if item.candidate.deprecated else ""
         print(f"{rank}. {item.candidate.path} · {item.candidate.title}{flag}  score={item.score:.3f}")
         if args.show_breakdown:
             parts = "  ".join(f"{k}={v:.3f}" for k, v in item.breakdown.items())
@@ -71,27 +72,27 @@ def main() -> int:
         return 0
 
     if not settings.has_api_key:
-        print("\n未配置 API Key，跳过回答生成。")
-        print("在 config/settings.local.yaml 填 llm.api_key，或设置环境变量 LLM_API_KEY。")
+        print("\nno API key configured, skipping answer generation.")
+        print("fill in llm.api_key in config/settings.local.yaml, or set the LLM_API_KEY environment variable.")
         return 0
 
     answerer = Answerer(ChatClient(settings.llm.to_model_config()), settings.answer)
     try:
         answer = answerer.answer(args.question, outcome.results)
     except LLMError as exc:
-        print(f"\n模型调用失败：{exc}")
+        print(f"\nmodel call failed: {exc}")
         return 1
 
     print("\n" + "=" * 60)
     print(answer.text)
     if answer.invalid_citations:
-        print(f"\n[警告] 剔除了越界引用：{answer.invalid_citations}")
+        print(f"\n[warning] out-of-range citations removed: {answer.invalid_citations}")
     if answer.uncited and not answer.refused:
-        print("\n[警告] 回答未包含任何引用，可信度存疑")
+        print("\n[warning] the answer contains no citations, so its reliability is doubtful")
     if answer.citations:
-        print("\n引用：")
+        print("\ncitations:")
         for citation in answer.citations:
-            flag = " [废弃]" if citation.deprecated else ""
+            flag = " [deprecated]" if citation.deprecated else ""
             print(f"  [{citation.number}] {citation.path} · {citation.title}{flag}")
     return 0
 

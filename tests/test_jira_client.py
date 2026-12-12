@@ -1,4 +1,4 @@
-"""Jira 客户端测试：鉴权、ADF 读取、搜索端点回退、评论写入与错误脱敏。"""
+"""Jira client tests: auth, ADF reading, search endpoint fallback, comment writes and error masking."""
 
 from __future__ import annotations
 

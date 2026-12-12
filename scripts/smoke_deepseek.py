@@ -1,26 +1,27 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""用真实模型验证重排链路（默认 DeepSeek，可指向任意 OpenAI 兼容端点）。
+"""Validate the rerank pipeline against a real model (DeepSeek by default, any OpenAI-compatible endpoint).
 
-离线测试（tests/）用假网关覆盖协议与降级逻辑；这个脚本回答另一个问题：
-**换成真模型后，排序质量与延迟到底是什么样**。
+The offline tests (tests/) use a fake gateway to cover the protocol and the degradation logic; this
+script answers a different question:
+**once a real model is behind it, what do ranking quality and latency actually look like**.
 
-用法（PowerShell）：
+Usage (PowerShell):
 
-    # 首选：只在 config/secrets.yaml 的 llm.api_key 填 Key（启动时自动加载）
+    # Preferred: only put the key in llm.api_key in config/secrets.yaml (loaded at startup)
     python scripts/smoke_deepseek.py
 
-    # 或者用环境变量临时覆盖（优先级高于密钥文件）：
-    $env:LLM_API_KEY = "sk-..."                     # 或 DEEPSEEK_API_KEY
-    $env:LLM_MODEL   = "deepseek-chat"              # 可换任意 OpenAI 兼容模型
-    $env:L2_TIMEOUT_S = "20"                        # 公网模型往返慢，本地验证先放宽
+    # Or override temporarily with environment variables (higher priority than the secrets file):
+    $env:LLM_API_KEY = "sk-..."                     # or DEEPSEEK_API_KEY
+    $env:LLM_MODEL   = "deepseek-chat"              # any OpenAI-compatible model works
+    $env:L2_TIMEOUT_S = "20"                        # public model round trips are slow, relax this locally first
     python scripts/smoke_deepseek.py
 
-    # 指向其他网关只改地址：
+    # To point at another gateway, only change the URL:
     #   $env:LLM_BASE_URL = "https://gateway.internal.example/v1"
     #   $env:LLM_MODEL    = "gpt-4o-mini" / "claude-3-5-sonnet" / "gemini-1.5-pro"
 
-退出码：0 全部通过；1 有断言失败；2 缺少配置。
+Exit codes: 0 everything passed; 1 an assertion failed; 2 missing configuration.
 """
 
 from __future__ import annotations
@@ -41,18 +42,18 @@ from support_assistant.rerank.factory import build_pipeline  # noqa: E402
 from support_assistant.rerank.types import Candidate  # noqa: E402
 from support_assistant.settings import Settings  # noqa: E402
 
-AS_OF = date(2026, 12, 12)  # 索引快照日，固定以保证可复现
+AS_OF = date(2026, 12, 12)  # index snapshot date, fixed to keep runs reproducible
 
-# (问题, 期望出现的文档, 期望的相对顺序)
+# (question, expected documents, expected relative order)
 CASES: list[tuple[str, list[str], tuple[str, str] | None]] = [
-    ("ERR_DEPLOY_3308 报错怎么排查", ["deploy/release-strategy.mdx", "ops/troubleshooting-index.mdx"], None),
-    ("resources.requests.cpu 应该怎么配", ["deploy/app-spec-and-values.mdx"], None),
+    ("how do I troubleshoot the ERR_DEPLOY_3308 error", ["deploy/release-strategy.mdx", "ops/troubleshooting-index.mdx"], None),
+    ("how should resources.requests.cpu be configured", ["deploy/app-spec-and-values.mdx"], None),
     (
-        "resources.cpu 还能用吗",
+        "is resources.cpu still usable",
         ["deploy/app-spec-and-values.mdx", "v1/values-reference.mdx"],
         ("deploy/app-spec-and-values.mdx", "v1/values-reference.mdx"),
     ),
-    ("出站白名单加了还是连不通", ["network/egress-allowlist.mdx"], None),
+    ("added the egress allowlist but it still cannot connect", ["network/egress-allowlist.mdx"], None),
 ]
 
 
@@ -71,7 +72,8 @@ def split_front_matter(text: str) -> tuple[dict[str, str], str]:
 
 
 def load_candidates() -> list[Candidate]:
-    """把 testdata 语料读成候选。名次按路径字典序，与相关性无关——这样通过只可能来自重排。"""
+    """Read the testdata corpus into candidates. Ranks follow path order and have nothing to do with
+    relevance - so a pass can only come from reranking."""
     docs_root = ROOT / "testdata" / "corpus" / "docs"
     candidates: list[Candidate] = []
     for path in sorted(docs_root.rglob("*")):
@@ -90,6 +92,8 @@ def load_candidates() -> list[Candidate]:
 
         deprecated = (
             meta.get("deprecated", "").lower() == "true"
+            # The sample corpus is written in Chinese, so the banner marker stays Chinese: it is
+            # detection data, not UI copy (same source as ingest._BANNER_MARKERS).
             or "本文已停止维护" in body
             or "/archive/" in f"/{relpath}"
         )
@@ -109,24 +113,24 @@ def load_candidates() -> list[Candidate]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="用真实模型验证 L1/L2/L3 重排链路")
-    parser.add_argument("--top", type=int, default=5, help="每个问题展示前 N 条")
-    parser.add_argument("--query", help="只跑一条自定义问题")
+    parser = argparse.ArgumentParser(description="validate the L1/L2/L3 rerank pipeline against a real model")
+    parser.add_argument("--top", type=int, default=5, help="show the top N hits for every question")
+    parser.add_argument("--query", help="run a single custom question")
     args = parser.parse_args()
 
     settings = Settings.load()
     config = settings.llm.to_model_config()
     if not config.api_key:
         print(
-            "[SKIP] 缺少 API Key。请在 config/secrets.yaml 的 llm.api_key 填写，"
-            "或设置环境变量 LLM_API_KEY / DEEPSEEK_API_KEY。"
+            "[SKIP] API key missing. Fill in llm.api_key in config/secrets.yaml, "
+            "or set the LLM_API_KEY / DEEPSEEK_API_KEY environment variable."
         )
         return 2
 
-    print(f"模型：{config.model}  端点：{config.base_url}  密钥：{settings.masked_api_key()}")
+    print(f"model: {config.model}  endpoint: {config.base_url}  key: {settings.masked_api_key()}")
     pipeline = build_pipeline(as_of=AS_OF)
     candidates = load_candidates()
-    print(f"语料：{len(candidates)} 篇文档，名次按路径字典序（与相关性无关）\n")
+    print(f"corpus: {len(candidates)} documents, ranks follow path order (unrelated to relevance)\n")
 
     cases = [(args.query, [], None)] if args.query else CASES
     failures = 0
@@ -136,21 +140,21 @@ def main() -> int:
         try:
             outcome = pipeline.rerank(question, candidates, top_k=args.top)
         except LLMError as exc:
-            print(f"[FAIL] {question} → 调用失败：{exc}")
+            print(f"[FAIL] {question} -> call failed: {exc}")
             failures += 1
             continue
         elapsed_ms = (time.perf_counter() - start) * 1000
 
         tier_note = f"{outcome.tier}"
         if outcome.degraded_from:
-            tier_note += f"（由 {outcome.degraded_from} 降级）"
+            tier_note += f" (degraded from {outcome.degraded_from})"
 
-        print(f"问题：{question}")
-        print(f"  档位：{tier_note}   耗时：{elapsed_ms:.0f} ms")
+        print(f"question: {question}")
+        print(f"  tier: {tier_note}   elapsed: {elapsed_ms:.0f} ms")
         paths = []
         for rank, item in enumerate(outcome.results, start=1):
             paths.append(item.candidate.chunk_id)
-            flag = " ⚠废弃" if item.candidate.deprecated else ""
+            flag = " ⚠deprecated" if item.candidate.deprecated else ""
             print(f"    {rank}. {item.candidate.chunk_id}{flag}  score={item.score:.3f}")
 
         if not expected:
@@ -159,24 +163,24 @@ def main() -> int:
 
         missing = [doc for doc in expected if doc not in paths[: args.top]]
         if missing:
-            print(f"  [FAIL] 期望文档未进前 {args.top}：{missing}")
+            print(f"  [FAIL] expected documents missing from the top {args.top}: {missing}")
             failures += 1
         if order:
             first, second = order
             if first in paths and second in paths and paths.index(first) > paths.index(second):
-                print(f"  [FAIL] 当前版本 {first} 排在了废弃文档 {second} 之后")
+                print(f"  [FAIL] current version {first} ranks below deprecated document {second}")
                 failures += 1
             elif first not in paths or second not in paths:
-                print("  [WARN] 用于比较顺序的文档未全部命中，跳过顺序断言")
+                print("  [WARN] not all documents used for the order check were hit, skipping the order assertion")
         if not missing:
-            print("  [ OK ] 期望文档命中")
+            print("  [ OK ] expected documents hit")
         print()
 
     print("=" * 60)
     if failures:
-        print(f"结果：{failures} 条断言失败")
+        print(f"result: {failures} assertions failed")
         return 1
-    print("结果：全部通过")
+    print("result: all passed")
     return 0
 
 

@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""构建向量索引：chunk 索引 → ``/embeddings`` → ``data/index/vectors.json``。
+"""Build the vector index: chunk index -> ``/embeddings`` -> ``data/index/vectors.json``.
 
-这一步是「向量召回」的开关：不跑它，检索就是三路词法版本（行为与以前完全一致）；
-跑完并保留 ``embed.enabled=true``，第四次召回（语义）才会加入 RRF。
+This step is the switch for "vector recall": without it, retrieval is the three-path lexical version
+(behaviour is exactly as before); once it has run and ``embed.enabled=true`` stays set, the fourth
+recall path (semantic) joins the RRF.
 
-用法：
-    python scripts/build_vectors.py                 # 全量重建
-    python scripts/build_vectors.py --limit 5       # 先小样本验证端点与维度
-    python scripts/build_vectors.py --check         # 只校验现有向量是否与 chunk 对齐
+Usage:
+    python scripts/build_vectors.py                 # full rebuild
+    python scripts/build_vectors.py --limit 5       # small sample first, to verify endpoint and dimension
+    python scripts/build_vectors.py --check         # only verify that existing vectors line up with chunks
 
-需要嵌入端点的 API Key（``EMBED_API_KEY``，未设置时复用 ``LLM_API_KEY``）。
+Requires an API key for the embedding endpoint (``EMBED_API_KEY``, falling back to ``LLM_API_KEY``).
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from support_assistant.vector_index import VectorDimMismatch, VectorIndex  # noq
 
 def _load_chunks(index_path: Path) -> list[dict]:
     if not index_path.exists():
-        raise FileNotFoundError(f"索引不存在：{index_path}（先运行 python scripts/build_index.py）")
+        raise FileNotFoundError(f"index not found: {index_path} (run python scripts/build_index.py first)")
     payload = json.loads(index_path.read_text(encoding="utf-8"))
     return list(payload.get("chunks") or [])
 
@@ -40,38 +41,38 @@ def _load_chunks(index_path: Path) -> list[dict]:
 def _check(settings: Settings, chunks: list[dict]) -> int:
     path = settings.embed.index_path
     if not path.exists():
-        print(f"未找到向量索引：{path}\n先运行：python scripts/build_vectors.py")
+        print(f"vector index not found: {path}\nrun this first: python scripts/build_vectors.py")
         return 1
 
     vectors = VectorIndex.load(path)
     chunk_ids = {str(chunk.get("id")) for chunk in chunks}
     missing = chunk_ids - set(vectors.vectors)
     extra = set(vectors.vectors) - chunk_ids
-    print(f"向量索引：{path}")
-    print(f"  模型：{vectors.model}   维度：{vectors.dim}   条数：{len(vectors)}")
-    print(f"  配置模型：{settings.embed.model}   配置维度：{settings.embed.dim or '自动'}")
-    print(f"  未嵌入的 chunk：{len(missing)}   多余的向量：{len(extra)}")
+    print(f"vector index: {path}")
+    print(f"  model: {vectors.model}   dimension: {vectors.dim}   entries: {len(vectors)}")
+    print(f"  configured model: {settings.embed.model}   configured dimension: {settings.embed.dim or 'auto'}")
+    print(f"  chunks without embeddings: {len(missing)}   orphaned vectors: {len(extra)}")
 
     healthy = True
     if vectors.model != settings.embed.model:
-        print("  [不一致] 索引模型与当前配置不同：查询向量与库内向量不可比（docs/10 §2.3）")
+        print("  [mismatch] index model differs from the current configuration: query vectors are not comparable with stored vectors (docs/10 §2.3)")
         healthy = False
     if settings.embed.dim and vectors.dim != settings.embed.dim:
-        print("  [不一致] 索引维度与配置维度不同")
+        print("  [mismatch] index dimension differs from the configured dimension")
         healthy = False
     if missing:
-        print("  [提示] 有 chunk 尚未嵌入：这些 chunk 只能靠词法三路召回")
+        print("  [hint] some chunks are not embedded yet: those chunks can only be recalled through the three lexical paths")
     if extra:
-        print("  [提示] 有向量找不到对应 chunk：索引已过期，建议重建")
+        print("  [hint] some vectors have no matching chunk: the index is stale, consider rebuilding")
     return 0 if healthy else 1
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="生成向量索引（需要 embeddings 端点）")
-    parser.add_argument("--index", help="chunk 索引路径，默认取配置 ingest.index_path")
-    parser.add_argument("--out", help="向量输出路径，默认取配置 embed.index_path")
-    parser.add_argument("--limit", type=int, help="只嵌入前 N 个 chunk（用于连通性验证）")
-    parser.add_argument("--check", action="store_true", help="只校验现有向量，不调用端点")
+    parser = argparse.ArgumentParser(description="generate the vector index (requires an embeddings endpoint)")
+    parser.add_argument("--index", help="chunk index path, defaults to ingest.index_path")
+    parser.add_argument("--out", help="vector output path, defaults to embed.index_path")
+    parser.add_argument("--limit", type=int, help="only embed the first N chunks (for connectivity checks)")
+    parser.add_argument("--check", action="store_true", help="only verify existing vectors, do not call the endpoint")
     args = parser.parse_args()
 
     settings = Settings.load()
@@ -82,9 +83,9 @@ def main() -> int:
         return _check(settings, chunks)
 
     if not settings.embed.active:
-        print("未启用向量嵌入（embed.enabled=false 或 base_url / model 为空）。")
-        print("在 config/settings.local.yaml 的 embed 段填好端点后重试；")
-        print("不启用也可以正常使用三路词法召回，系统行为不变。")
+        print("vector embeddings are not enabled (embed.enabled=false, or base_url / model is empty).")
+        print("fill in the endpoint under the embed section of config/settings.local.yaml and retry;")
+        print("the three-path lexical recall keeps working without it, so system behaviour does not change.")
         return 2
 
     if args.limit:
@@ -92,26 +93,26 @@ def main() -> int:
 
     client = EmbeddingClient(settings.embed.to_embed_config())
     batches = math.ceil(len(chunks) / settings.embed.batch_size)
-    print(f"端点：{settings.embed.base_url.rstrip('/')}/embeddings")
-    print(f"模型：{settings.embed.model}   鉴权：{'已配置' if client.config.api_key else '未配置'}")
-    print(f"待嵌入：{len(chunks)} 个 chunk，分 {batches} 批（batch_size={settings.embed.batch_size}）")
+    print(f"endpoint: {settings.embed.base_url.rstrip('/')}/embeddings")
+    print(f"model: {settings.embed.model}   auth: {'configured' if client.config.api_key else 'not configured'}")
+    print(f"to embed: {len(chunks)} chunks in {batches} batches (batch_size={settings.embed.batch_size})")
 
     try:
         vector_index = VectorIndex.build(client, chunks)
     except VectorDimMismatch as exc:
-        print(f"向量维度校验失败：{exc}")
+        print(f"vector dimension check failed: {exc}")
         return 1
-    except Exception as exc:  # noqa: BLE001 - 端点错误类型由 HTTP 层收敛
-        print(f"嵌入调用失败：{type(exc).__name__}: {exc}")
+    except Exception as exc:  # noqa: BLE001 - endpoint error types are normalized by the HTTP layer
+        print(f"embedding call failed: {type(exc).__name__}: {exc}")
         return 1
 
     target = Path(args.out) if args.out else settings.embed.index_path
     vector_index.save(target)
 
-    print(f"向量索引已写入：{target}")
-    print(f"  模型：{vector_index.model}   维度：{vector_index.dim}   条数：{len(vector_index)}")
-    print("下一步：重启 API（或重新运行 scripts/ask.py）即可启用第四路语义召回；")
-    print("        可用 python scripts/build_vectors.py --check 校验向量与 chunk 是否对齐。")
+    print(f"vector index written to: {target}")
+    print(f"  model: {vector_index.model}   dimension: {vector_index.dim}   entries: {len(vector_index)}")
+    print("next: restart the API (or re-run scripts/ask.py) to enable the fourth semantic recall path;")
+    print("        python scripts/build_vectors.py --check verifies that vectors and chunks line up.")
     return 0
 
 

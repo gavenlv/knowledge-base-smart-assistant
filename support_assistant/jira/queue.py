@@ -1,11 +1,13 @@
-"""草稿队列：JSONL 持久化 + 单写入者锁。
+"""Draft queue: JSONL persistence + a single-writer lock.
 
-为什么不是直接写进 PostgreSQL：工单对接是可选能力，开启它不应该反过来要求
-先部署数据库。JSONL 让「装好就能用」成立；多实例部署时把 ``jira.queue_path``
-指到共享卷，或等 PG 版队列（docs/04 §2.6 的 conversations/messages 落地后）再切换。
+Why not write straight into PostgreSQL: the ticket integration is an optional capability, and turning
+it on should not in turn require deploying a database first. JSONL makes "install it and it works"
+hold true; in a multi-instance deployment, point ``jira.queue_path`` at a shared volume, or switch
+once a PostgreSQL-backed queue exists (after conversations/messages from docs/04 §2.6 land).
 
-线程安全由进程内锁保证；跨进程同时写会丢更新，因此**只允许一个同步进程/实例**。
-所有状态变更都整体重写文件（先写临时文件再 ``os.replace``），避免半截 JSON。
+Thread safety comes from an in-process lock; concurrent cross-process writes would lose updates, so
+**only one sync process/instance is allowed**. Every state change rewrites the whole file (write a
+temporary file first, then ``os.replace``) to avoid half-written JSON.
 """
 
 from __future__ import annotations
@@ -18,7 +20,8 @@ from typing import Any, Iterable, Mapping
 
 from .triage import Draft
 
-# 这些状态的草稿存在时，不再为同一张工单重复生成：避免每次同步都刷一遍待审列表
+# While a draft in one of these statuses exists, no new draft is generated for the same ticket: this
+# keeps the review list from being refreshed on every sync
 BLOCKING_STATUSES = frozenset({"draft", "sent", "rejected"})
 
 
@@ -29,7 +32,7 @@ class DraftQueue:
         self.events_path = self.path.parent / "events.jsonl"
         self._lock = threading.Lock()
 
-    # ------------------------------------------------------------------ 读取
+    # ------------------------------------------------------------------ read
 
     def _read(self) -> list[dict[str, Any]]:
         if not self.path.exists():
@@ -42,7 +45,8 @@ class DraftQueue:
             try:
                 payload = json.loads(line)
             except json.JSONDecodeError:
-                # 手工改坏一行不应让整个工单队列不可用；跳过即可，事件里保留线索
+                # One hand-broken line must not take the whole ticket queue down; skip it and keep a
+                # trace in the events
                 self.record_event({"event": "queue.corrupt_line", "line": line[:200]})
                 continue
             if isinstance(payload, dict):
@@ -55,7 +59,7 @@ class DraftQueue:
         temporary.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
         os.replace(temporary, self.path)
 
-    # ------------------------------------------------------------------ 查询
+    # ------------------------------------------------------------------ query
 
     def get(self, draft_id: str) -> Draft | None:
         with self._lock:
@@ -82,7 +86,7 @@ class DraftQueue:
                     return Draft.from_dict(record)
         return None
 
-    # ------------------------------------------------------------------ 写入
+    # ------------------------------------------------------------------ write
 
     def add(self, draft: Draft) -> Draft:
         with self._lock:
@@ -102,7 +106,7 @@ class DraftQueue:
                 updated = Draft.from_dict(record)
                 break
             if updated is None:
-                raise KeyError(f"草稿不存在：{draft_id}")
+                raise KeyError(f"draft not found: {draft_id}")
             self._write(records)
         return updated
 

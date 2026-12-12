@@ -98,10 +98,15 @@ answer:
   max_chunks_per_doc: 3
   # 近重复段落去重阈值（词集合 Jaccard），>0.9 视为互相拷贝
   dedup_threshold: 0.9
+  # 追问时把最近几轮对话交给模型，用于消解「它」「这个字段」这类指代；
+  # 事实仍然只能来自本次检索到的资料
+  history_turns: 4
 
 # Jira 工单对接：读取工单 → 检索并生成回复草稿 → 人工确认后回复（或按策略自动回复）。
 # 凭据在 config/secrets.yaml 的 jira.api_token（Cloud 用 API Token，Server/DC 用 PAT）。
 jira:
+  # 启动时的初始状态。界面/scripts/jira.py 的开关会覆盖它并持久化到 state_path，
+  # 因此日常开关不需要改配置、也不需要重启进程。
   enabled: false
   base_url: ""              # 例如 https://your-domain.atlassian.net
   # basic：Cloud，email + API Token；bearer：Server/DC 的 PAT；none：仅内网假服务测试
@@ -120,3 +125,18 @@ jira:
   tenant_id: ""             # 记录到草稿里的租户标识，便于多租户审计
   timeout_s: 15
   queue_path: data/jira/drafts.jsonl
+  # 运行期开关状态（只存 {enabled, updated_at}，不含任何凭据）
+  state_path: data/jira/state.json
+
+# 会话记忆：/v1/chat 记住上下文，追问时不必重复说一遍前提。
+# 一个会话一个 JSONL 文件，按租户隔离；删除会话即删除文件。
+chat:
+  # 关闭后 /v1/chat 返回 503 chat_disabled，/v1/ask 不受影响（无状态）
+  enabled: true
+  root: data/chat            # 会话落盘位置（已 gitignore）
+  history_turns: 4           # 每次追问带入的最近轮数（越多越贵）
+  max_turns: 50              # 单会话最多保留多少轮，超出丢弃最早的
+  # 用一次小模型调用把「它怎么配」改写成独立检索语句；没有 Key 时自动退回「拼上一轮问题」
+  rewrite: true
+  max_rewrite_chars: 300     # 改写结果长度上限：它是检索语句，不是答案
+  timeout_s: 8

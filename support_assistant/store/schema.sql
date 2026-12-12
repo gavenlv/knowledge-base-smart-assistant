@@ -1,13 +1,16 @@
--- 支持助手：PostgreSQL 存储 schema
+-- Support assistant: PostgreSQL storage schema
 --
--- 这是 docs/04 §2 的可执行子集：字段语义一致，主键改用摄取产物里的 text id
--- （形如 corpus/docs/deploy/x.mdx#3-9f2c1a4b），避免在本地实现里再引一层 uuid 映射。
--- 生产落地时按 docs/04 §2 的 uuid + 分区版本替换，表名与列含义保持不变。
+-- This is the executable subset of docs/04 §2: field semantics match, with the primary key changed to
+-- the text id produced by ingestion (shaped like corpus/docs/deploy/x.mdx#3-9f2c1a4b), so the local
+-- implementation does not need another uuid mapping layer.
+-- For production rollout, replace it with the uuid + partitioned version from docs/04 §2, keeping table
+-- names and column meanings unchanged.
 --
--- 约定：
---   * 所有 DDL 都是 IF NOT EXISTS，可重复执行（启动时由 PgStore.init_schema 执行）
---   * 向量列使用 double precision[]，不强依赖 pgvector；需要 HNSW 时另建 halfvec 表
---   * 语句之间用分号分隔，存储层按分号逐条执行
+-- Conventions:
+--   * All DDL is IF NOT EXISTS, so it can be re-run (executed by PgStore.init_schema at startup)
+--   * The vector column uses double precision[], with no hard dependency on pgvector; create a separate
+--     halfvec table when HNSW is needed
+--   * Statements are separated by semicolons; the storage layer executes them one by one
 
 CREATE TABLE IF NOT EXISTS documents (
     path          text PRIMARY KEY,
@@ -41,7 +44,7 @@ CREATE TABLE IF NOT EXISTS chunks (
 CREATE INDEX IF NOT EXISTS chunks_document_idx ON chunks (document_id, ord);
 CREATE INDEX IF NOT EXISTS chunks_deprecated_idx ON chunks (deprecated);
 
--- 每个 chunk 一条向量；model + dim 一起存，读取时校验一致性（docs/10 §2.3）
+-- One vector per chunk; model + dim are stored together and their consistency is checked on read (docs/10 §2.3)
 CREATE TABLE IF NOT EXISTS chunk_embeddings (
     chunk_id  text PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE,
     model     text NOT NULL,
@@ -56,7 +59,7 @@ CREATE TABLE IF NOT EXISTS index_snapshots (
     document_total int NOT NULL DEFAULT 0
 );
 
--- 向量版本登记：同一时刻只允许一个 active，切换流程见 docs/04 §5
+-- Vector version registry: only one active entry is allowed at a time; see docs/04 §5 for the switch procedure
 CREATE TABLE IF NOT EXISTS index_versions (
     key          text PRIMARY KEY,
     embed_model  text NOT NULL,
@@ -67,7 +70,7 @@ CREATE TABLE IF NOT EXISTS index_versions (
     activated_at timestamptz
 );
 
--- 检索留痕：candidates 保留每条的 rrf/rerank 分数，用于回答「是没捞到还是排错了」
+-- Retrieval audit trail: candidates keeps the rrf/rerank score of each entry, so we can answer "was it missed or misranked"
 CREATE TABLE IF NOT EXISTS retrieval_events (
     id           bigserial PRIMARY KEY,
     request_id   text NOT NULL,

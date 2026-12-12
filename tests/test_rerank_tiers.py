@@ -1,7 +1,8 @@
-"""L1 / L2 重排测试。
+"""L1 / L2 rerank tests.
 
-两者都通过真 HTTP 假网关验证，重点覆盖「模型不按规矩输出」的真实情况：
-代码块包裹、少给编号、输出散文、超时、端点结构不符。
+Both tiers are exercised through a real HTTP fake gateway, focusing on the realistic case where
+"the model does not follow the rules": fenced output, missing indices, prose instead of JSON,
+timeouts, and endpoints with an unexpected shape.
 """
 
 from __future__ import annotations
@@ -73,7 +74,7 @@ class L1Test(unittest.TestCase):
     def test_score_direction_lower_is_inverted(self) -> None:
         self.gateway.rerank_behaviors = "lower"
         results = self.reranker(direction="lower").rerank("问题", make_candidates(4))
-        # 距离型分数：index 0 距离最小 → 最相关
+        # Distance-style score: index 0 has the smallest distance, so it is the most relevant
         self.assertEqual(results[0].candidate.chunk_id, "c0")
         self.assertAlmostEqual(results[0].score, 1.0)
 
@@ -83,7 +84,8 @@ class L1Test(unittest.TestCase):
         self.assertEqual(results[0].candidate.chunk_id, "c0")
 
     def test_missing_candidates_are_kept_at_bottom(self) -> None:
-        # 端点可能只回 top_n 条；丢掉未返回的候选会让兜底信息凭空消失
+        # The endpoint may return only top_n items; dropping the unreturned candidates would make
+        # the fallback material vanish out of thin air
         self.gateway.rerank_behaviors = "sparse"
         results = self.reranker().rerank("问题", make_candidates(4))
         self.assertEqual(len(results), 4)
@@ -123,7 +125,8 @@ class L2Test(unittest.TestCase):
         return ListwiseReranker(self.client, config, on_event=lambda name, fields: self.events.append((name, dict(fields))))
 
     def test_follows_model_order(self) -> None:
-        # 假网关固定返回逆序，验证结果确实按模型给的顺序而不是按 RRF 名次
+        # The fake gateway always returns the reverse order, verifying that the result really follows
+        # the order given by the model and not the RRF rank
         results = self.reranker().rerank("问题", make_candidates(3))
         self.assertEqual([r.candidate.chunk_id for r in results], ["c2", "c1", "c0"])
         self.assertEqual(results[0].tier, "L2")
@@ -137,15 +140,15 @@ class L2Test(unittest.TestCase):
         assert payload is not None
         user_text = payload["messages"][1]["content"]
         self.assertIn("version=v1.8", user_text)
-        self.assertIn("deprecated=已废弃", user_text)
-        self.assertIn("共 2 条", user_text)
+        self.assertIn("deprecated=yes", user_text)
+        self.assertIn("Candidate passages (2 in total)", user_text)
 
     def test_partial_order_fills_missing_and_emits_event(self) -> None:
         self.gateway.chat_behaviors = "partial"
         results = self.reranker().rerank("问题", make_candidates(4))
         self.assertEqual(len(results), 4)
         self.assertIn("listwise_partial", [name for name, _ in self.events])
-        # 缺失项按 RRF 原序补在末尾，不做位置猜测
+        # Missing items are appended at the end in original RRF order; positions are never guessed
         self.assertEqual([r.candidate.chunk_id for r in results], ["c3", "c2", "c0", "c1"])
 
     def test_retries_once_then_succeeds(self) -> None:
@@ -159,10 +162,10 @@ class L2Test(unittest.TestCase):
         self.gateway.chat_behaviors = "malformed"
         with self.assertRaises(RerankUnavailable):
             self.reranker().rerank("问题", make_candidates(2))
-        self.assertEqual(self.gateway.chat_calls, 2)  # 首次 + 1 次重试
+        self.assertEqual(self.gateway.chat_calls, 2)  # first attempt + 1 retry
 
     def test_timeout_does_not_retry(self) -> None:
-        # 超时重试只会让首 token 延迟翻倍，必须直接降级
+        # Retrying on timeout only doubles the first-token latency; must degrade immediately
         self.gateway.delay_s = 0.4
         with self.assertRaises(RerankUnavailable):
             self.reranker(timeout_s=0.1).rerank("问题", make_candidates(2))
@@ -179,7 +182,7 @@ class L2Test(unittest.TestCase):
         self.assertEqual(len(results), 5)
         payload = self.gateway.last_chat_payload
         assert payload is not None
-        self.assertIn("共 5 条", payload["messages"][1]["content"])
+        self.assertIn("Candidate passages (5 in total)", payload["messages"][1]["content"])
 
     def test_empty_input(self) -> None:
         self.assertEqual(self.reranker().rerank("问题", []), [])
@@ -187,7 +190,8 @@ class L2Test(unittest.TestCase):
 
 
 class L2RealCorpusTest(unittest.TestCase):
-    """用真实语料验证提示词可构造、体积可控——这是上线前最容易踩的一脚。"""
+    """Verify with the real corpus that the prompt can be built and its size stays under control --
+    this is the easiest thing to trip over before going live."""
 
     def setUp(self) -> None:
         self.gateway = FakeGateway().start()
@@ -208,12 +212,13 @@ class L2RealCorpusTest(unittest.TestCase):
         assert payload is not None
         prompt = payload["messages"][1]["content"]
 
-        # 20 篇 × 160 字符 + 元数据，应显著低于上下文预算；超了说明截断配置被改坏
+        # 20 documents x 160 characters + metadata should be well below the context budget; exceeding
+        # it means the truncation config has been broken
         self.assertLess(len(prompt), 6000)
         for candidate in candidates[:20]:
             self.assertIn(f"path={candidate.path}", prompt)
-        # 废弃文档必须带标记，否则模型会把 v1 的旧写法排到前面
-        self.assertIn("deprecated=已废弃", prompt)
+        # Deprecated documents must carry the marker, otherwise the model ranks the old v1 wording first
+        self.assertIn("deprecated=yes", prompt)
         self.assertIn("version=v1.8", prompt)
 
 

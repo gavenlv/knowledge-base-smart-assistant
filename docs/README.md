@@ -51,6 +51,22 @@
 
 ---
 
+## 学习材料（原理向）
+
+[learning/](learning/README.md) 与上面的设计文档是**互补关系**：设计文档记录"我们选了 X，因为 Y"，学习材料解释"X 是什么、为什么会有 X、换一种做法会怎样"。适合新人入门、跨角色对齐、以及排障时补背景。
+
+| 篇目 | 内容 |
+|---|---|
+| [01 LLM 是怎么工作的](learning/01-how-llm-works.md) | token / 自回归 / attention、训练三阶段、能力边界与幻觉根源 |
+| [02 上下文与提示词](learning/02-context-and-prompt.md) | 上下文预算、提示词骨架、幻觉四型、提示注入为何无法根除 |
+| [03 让 LLM 知道你的知识库](learning/03-make-llm-know-your-kb.md) | 微调 / 长上下文 / RAG 三条路对比与决策树 |
+| [04 RAG 全链路](learning/04-rag-pipeline.md) | 摄取 → 分块 → 索引 → 召回 → 融合 → 重排 → 组装 → 校验，逐步拆解 |
+| [05 检索与准确性](learning/05-retrieval-and-accuracy.md) | 准确性分层模型、调优手册、向量召回坑、「症状 → 指标 → 改哪里」 |
+| [06 评测与反馈](learning/06-evaluation-and-feedback.md) | 黄金集构造、指标口径、三种评测形态、发布门禁 |
+| [07 术语与 FAQ](learning/07-glossary-faq.md) | 术语表 + 20 个高频疑问 |
+
+---
+
 ## 回归测试数据
 
 [testdata/](../testdata/README.md) 是本设计的**可执行版本**：不是示例片段，而是一份冻结的、带已知答案的语料。

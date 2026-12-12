@@ -1,9 +1,12 @@
-"""存储层测试（JsonStore 全量 + PgStore 的失败路径）。
+"""Storage layer tests (JsonStore in full + the PgStore failure paths).
 
-PG 的真实读写需要外部数据库，这里**不**用「假装连上」的方式测：
-- 驱动缺失 / DSN 缺失时必须给出明确错误（这是最容易在生产踩到的两个坑）；
-- schema.sql 必须包含契约里承诺的表，且不能出现 ``DROP TABLE``（启动时自动执行，误删是灾难）。
-真实的 PG 集成测试属于部署流水线，不在离线单测里跑。
+Real PostgreSQL reads and writes need an external database, so this does **not** test them by
+"pretending to be connected":
+- a missing driver or a missing DSN must produce a clear error (these are the two easiest traps in
+  production);
+- schema.sql must contain the tables promised by the contract and must not contain ``DROP TABLE``
+  (it is executed automatically at startup, so an accidental drop would be a disaster).
+Real PG integration tests belong to the deployment pipeline and do not run in the offline unit suite.
 """
 
 from __future__ import annotations
@@ -65,7 +68,7 @@ class JsonStoreTest(unittest.TestCase):
         assert loaded is not None
         self.assertEqual(loaded["as_of"], PAYLOAD["as_of"])
         self.assertEqual(len(loaded["chunks"]), 1)
-        # 原子写入不应留下临时文件
+        # An atomic write must not leave temporary files behind
         self.assertEqual([path.name for path in self.root.glob("*.tmp")], [])
 
     def test_documents_pagination(self) -> None:
@@ -113,7 +116,7 @@ class BuildStoreTest(unittest.TestCase):
 
     def test_pg_without_driver_is_rejected(self) -> None:
         if importlib.util.find_spec("psycopg") is not None:
-            self.skipTest("本环境已安装 psycopg，驱动缺失分支不适用")
+            self.skipTest("psycopg is installed in this environment; the missing-driver branch does not apply")
         with self.assertRaises(StoreUnavailable) as context:
             PgStore("postgresql://user:pass@127.0.0.1:5432/kb", SCHEMA_PATH)
         self.assertIn("psycopg", str(context.exception))
@@ -137,7 +140,8 @@ class SchemaTest(unittest.TestCase):
         sql = SCHEMA_PATH.read_text(encoding="utf-8").lower()
         self.assertNotIn("drop table", sql)
         self.assertNotIn("drop schema", sql)
-        # 启动时会逐条执行，空语句或仅注释的片段会被过滤；这里验证切分结果非空
+        # Statements are executed one by one at startup, so empty or comment-only fragments get
+        # filtered out; here we verify the split result is non-empty
         statements = [part.strip() for part in sql.split(";") if part.strip()]
         self.assertGreaterEqual(len(statements), 6)
 

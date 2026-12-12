@@ -3,11 +3,14 @@
 为多租户 PaaS 平台 `app.xxx` 提供智能支持的子应用（`support-assistant.app.xxx`）。
 
 - 设计与技术方案：[docs/README.md](docs/README.md)
+- 完整英文文档（single comprehensive English document）：[docs/en/README.md](docs/en/README.md)
+- 英文销售/介绍文档（sales pitch）：[docs/pitch/sales-pitch.md](docs/pitch/sales-pitch.md)
+- 学习材料（LLM 原理 / RAG / 如何提高准确性）：[docs/learning/README.md](docs/learning/README.md)
 - 汇报版（单文件 HTML）：[docs/architecture-report/architecture-report.html](docs/architecture-report/architecture-report.html)
 - 回归测试数据：[testdata/README.md](testdata/README.md)
 
 ```bash
-python -m unittest discover -s tests -v  # 代码测试（243 个，含真 HTTP 假网关/假 Jira，全部离线；2 个按环境跳过）
+python -m unittest discover -s tests -v  # 代码测试（278 个，含真 HTTP 假网关/假 Jira，全部离线；2 个按环境跳过）
 python testdata/tools/check_fixtures.py  # 测试数据自洽校验，退出码 0 为健康
 ```
 
@@ -23,6 +26,7 @@ python testdata/tools/check_fixtures.py  # 测试数据自洽校验，退出码 
 | `api.py` | 标准库 HTTP API：`/v1/search`、`/v1/ask`、`/v1/documents`、`/v1/feedback`、`/healthz`，含请求体上限、租户只认请求头、审计留痕 |
 | `store/` | 存储层：`JsonStore`（默认，零依赖）+ `PgStore`（psycopg 可选，`schema.sql` 对齐 docs/04） |
 | `jira/` | 工单对接：REST 客户端（Basic/PAT、ADF 兼容）、工单分诊与草稿门禁、JSONL 草稿队列、确认/忽略 |
+| `conversation/` | 会话记忆：`/v1/chat` 按会话记住上下文（租户隔离、单会话限轮数、可彻底删除）；追问用一次小模型调用改写为独立检索语句，无 Key 或失败时退回「拼上一轮问题」 |
 | `web/index.html` | 单文件界面（无构建、无 CDN）：检索/问答切换、引用卡片、废弃与版本徽标、反馈 |
 | `settings.py` | 配置加载：默认值 < `config/settings.example.yaml` < `config/settings.local.yaml` < 环境变量 |
 | `llm/client.py` | OpenAI 兼容客户端（零第三方依赖），换模型只改配置 |
@@ -40,6 +44,8 @@ python scripts/ask.py "ERR_DEPLOY_3308 怎么排查" --show-breakdown
 python scripts/ask.py "出站白名单怎么配" --search-only      # 只检索，不生成
 python scripts/serve.py                                    # 启动 API + 界面：http://127.0.0.1:8080/
 python scripts/jira.py list                                # 工单草稿列表（待确认 / 已回复 / 已忽略）
+python scripts/jira.py on                                  # 打开／关闭工单系统（运行期开关，重启后保持）
+python scripts/jira.py off
 python scripts/jira.py sync --limit 5                      # 拉取工单并生成草稿（默认不自动回复）
 python scripts/jira.py confirm <draft_id>                   # 人工确认后写入 Jira 评论
 ```
@@ -53,13 +59,16 @@ python scripts/jira.py sync            # POST /v1/jira/sync：拉取未完成工
 python scripts/jira.py list            # GET  /v1/jira/drafts：看待确认草稿与质量门禁
 python scripts/jira.py confirm <id>    # POST /v1/jira/drafts/<id>/confirm：写评论到 Jira
 python scripts/jira.py reject <id> --reason 已人工处理   # 忽略，不回复
+python scripts/jira.py off             # 关闭工单系统：所有工单接口立即 503，重启后保持
+python scripts/jira.py on              # 重新打开
 ```
 
-界面里是同一套接口：切到「工单（Jira）」→「同步工单」→ 展开草稿 →「确认回复」/「忽略」。
+界面里是同一套接口：切到「工单（Jira）」→ 用「工单系统」开关启停 →「同步工单」→ 展开草稿 →「确认回复」/「忽略」。开关会写 `data/jira/state.json`（只有 `enabled` 与时间戳，无凭据），所以**日常启停不用改配置、不用重启**。
 
 | 关注点 | 行为 |
 |---|---|
-| 默认行为 | `jira.auto_send=false`：**只生成草稿**，不会对外发言 |
+| 默认行为 | `jira.enabled=false` 且 `jira.auto_send=false`：**工单系统默认关闭**；打开后也只生成草稿，不会对外发言 |
+| 运行期开关 | 界面开关 / `POST /v1/jira/enable`（`{"enabled": true\|false}`）/ `scripts/jira.py on\|off`；关闭时读、同步、确认、忽略全部返回 503 `jira_disabled` |
 | 自动回复 | 需同时满足 ① 配置 `auto_send=true` ② 请求带 `auto_send`（界面永不传）③ 项目在白名单 ④ 草稿无 blocker，缺一即留人工确认 |
 | 质量门禁 | 无证据、未配置模型、模型拒答、无引用、引用不足、主要依据是废弃文档、超长都会进 `blockers` |
 | 人工确认 | 必须 `{"confirm": true}`，只对 `status=draft` 生效（重复确认 409） |
@@ -81,6 +90,34 @@ jira:
 
 - 队列落 `data/jira/drafts.jsonl`、事件落 `data/jira/events.jsonl`（均已 gitignore）。文件队列按**单写入者**设计：多实例部署需要共享卷，或把队列迁到 PG。
 - 门禁与写操作约束见 [docs/07 §10](docs/07-security.md)，流程见 [docs/02 §4.4](docs/02-architecture.md)，排障见 [docs/08 §4.2](docs/08-operations-and-eval.md)。
+
+## 会话记忆（`/v1/chat`）
+
+追问不必重复前提：第一次问 `ERR_NET_4150`，第二次只问「这个怎么配」，系统会带着上一轮把问题改写成独立检索语句再检索。
+
+```bash
+# 第一次：不传 conversation_id，响应里返回一个 32 位十六进制 id
+curl -s localhost:8080/v1/chat -H 'Content-Type: application/json' \
+  -d '{"query":"ERR_NET_4150"}'
+# 第二次：带上 id，就会用上一轮解析「这个」
+curl -s localhost:8080/v1/chat -H 'Content-Type: application/json' \
+  -d '{"query":"这个怎么配","conversation_id":"<上一步返回的 id>"}'
+# 查看/删除会话
+curl -s localhost:8080/v1/conversations/<id>
+curl -s -X DELETE localhost:8080/v1/conversations/<id>
+```
+
+| 关注点 | 行为 |
+|---|---|
+| 与 `/v1/ask` 的关系 | `/v1/ask` 保持无状态、行为不变；只有 `/v1/chat` 会读写会话 |
+| 改写去向 | `retrieval_query.query` 是真正检索的语句，`question` 是你原话；两者都回传并落审计，界面上也会显示「Follow-up resolved to: ...」 |
+| 降级 | 没配 Key、改写超时或模型输出不是 JSON 时，退回「上一轮问题 + 本轮问题」，不报错；`chat.rewrite=false` 可永久关闭模型改写 |
+| 不触发改写 | 问题本身已独立（无指代词、长度足够）时原样检索，省一次模型调用 |
+| 隔离与保留 | 会话带租户标识，别的租户读/删一律 404（与「不存在」不可区分）；单会话最多 `chat.max_turns` 轮，超出丢最早的 |
+| 删除 | `DELETE /v1/conversations/<id>` 直接删文件，不是软删除 |
+| 关闭 | `chat.enabled=false` → `/v1/chat` 返回 503 `chat_disabled`，`/v1/search`、`/v1/ask` 不受影响 |
+
+会话落在 `data/chat/<id>.jsonl`（已 gitignore，单写入者；多实例需共享卷或改为 PG）。
 
 ## 向量召回：有和没有两条路
 

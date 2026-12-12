@@ -1,10 +1,12 @@
-"""模型能力探测（docs/10 §2）。
+"""Model capability probing (docs/10 §2).
 
-Q3 的答案是「不确定」，因此代码里不能出现「网关一定有 rerank」这种假设。
-这一层在运行期回答三个问题：有没有 rerank 端点、chat 能不能稳定输出 JSON、结论何时过期。
+The answer to Q3 is "not sure", so the code must not assume "the gateway certainly has a rerank
+endpoint". This layer answers three questions at runtime: is there a rerank endpoint, can chat
+reliably produce JSON, and when does that conclusion expire.
 
-探测失败不等于能力不存在（网关抖动、鉴权未就绪都会让探针失败），因此状态只有
-「可用 / 不可用」两种结论 + 一个原因字符串，并靠 TTL 允许自愈。
+A failed probe does not mean the capability is absent (gateway jitter or unready auth will fail
+the probe), so the state is only "available / unavailable" plus a reason string, and the TTL lets
+it heal by itself.
 """
 
 from __future__ import annotations
@@ -18,20 +20,20 @@ from ..llm.client import ChatClient, LLMError, parse_json_object
 from .l1 import CrossEncoderReranker
 from .types import Candidate, RerankUnavailable
 
-_PROBE_SYSTEM = "你是连通性探针。只输出 JSON，不要任何解释。"
-_PROBE_USER = '只输出这个 JSON：{"ok": true}'
+_PROBE_SYSTEM = "You are a connectivity probe. Output JSON only, no explanation of any kind."
+_PROBE_USER = 'Output only this JSON: {"ok": true}'
 _PROBE_CANDIDATE = Candidate(
     chunk_id="probe",
     path="probe",
-    title="探针",
-    text="探针文本，用于确认 rerank 端点可用。",
+    title="probe",
+    text="Probe text, used to confirm the rerank endpoint is available.",
     rrf_rank=1,
 )
 
 
 @dataclass(frozen=True)
 class Capability:
-    """一次探测的结论。"""
+    """Conclusion of one probe."""
 
     rerank: bool
     chat_json: bool
@@ -56,9 +58,10 @@ class Capability:
 
 
 class CapabilityProbe:
-    """带 TTL 缓存的能力探测。
+    """Capability probe with TTL caching.
 
-    ``clock`` 可注入，测试里用固定时间验证 TTL 行为，避免依赖真实时间流逝。
+    ``clock`` is injectable so tests can verify TTL behaviour with fixed time instead of
+    depending on real elapsed time.
     """
 
     def __init__(
@@ -71,7 +74,7 @@ class CapabilityProbe:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if ttl_s <= 0:
-            raise ValueError("ttl_s 必须为正")
+            raise ValueError("ttl_s must be positive")
         self._chat = chat
         self._rerank = rerank
         self._ttl_s = ttl_s
@@ -87,7 +90,7 @@ class CapabilityProbe:
         detail: dict[str, str] = {}
         rerank_ok = False
         if self._rerank is None:
-            detail["rerank"] = "未配置端点"
+            detail["rerank"] = "no endpoint configured"
         else:
             rerank_ok, reason = self._probe_rerank()
             detail["rerank"] = reason
@@ -108,14 +111,14 @@ class CapabilityProbe:
     def _probe_rerank(self) -> tuple[bool, str]:
         assert self._rerank is not None
         try:
-            results = self._rerank.rerank("探针", [_PROBE_CANDIDATE])
+            results = self._rerank.rerank("probe", [_PROBE_CANDIDATE])
         except RerankUnavailable as exc:
             return False, str(exc)[:200]
         return bool(results), "ok"
 
     def _probe_chat_json(self) -> tuple[bool, str]:
         if self._chat is None:
-            return False, "未配置 chat 端点"
+            return False, "no chat endpoint configured"
 
         try:
             raw = self._chat.complete_json(
@@ -125,13 +128,14 @@ class CapabilityProbe:
                 timeout_s=self._probe_timeout_s,
                 json_mode=True,
             )
-            # 只验证「能不能拿到一个 JSON 对象」。是否严格遵从 ok=true 属于提示词质量问题，
-            # 不该在这里判死——否则一个能正常返回 JSON 的模型会被误判为不可用。
+            # Only verify "can we get a JSON object back". Whether it strictly honours ok=true is a
+            # prompt-quality question and must not fail the probe here -- otherwise a model that
+            # returns JSON perfectly well would be judged unusable.
             parse_json_object(raw)
             return True, "ok"
         except LLMError as exc:
-            # 网关不支持 response_format 时通常返回 400；再试一次「纯提示词约束」，
-            # 若那样能出 JSON，则能力可用，只是要关掉 json_mode（见 detail）
+            # A gateway rejecting response_format usually answers 400; retry with a prompt-only
+            # constraint. If that yields JSON, the capability is usable, just with json_mode off (see detail)
             if getattr(exc, "status", None) == 400:
                 return self._probe_chat_json_plain()
             return False, f"{type(exc).__name__}: {str(exc)[:160]}"
@@ -148,5 +152,5 @@ class CapabilityProbe:
             )
             parse_json_object(raw)
         except LLMError as exc:
-            return False, f"json_mode 不支持且纯提示词也失败：{type(exc).__name__}"
-        return True, "ok（网关不支持 response_format，需关闭 json_mode）"
+            return False, f"json_mode unsupported and prompt-only attempt failed too: {type(exc).__name__}"
+        return True, "ok (gateway does not support response_format, json_mode must be off)"

@@ -181,7 +181,7 @@ flowchart LR
 4. 成本曲线是否有异常跳变；
 5. `ingest_failures` 中是否有持续失败的文件（连续 3 次即需处理）；
 6. `GET /healthz`：`chunks` / `documents` 是否与最近一次摄取一致，`vector.indexed` 是否为预期值，`answer.enabled` 是否与 Key 配置一致；
-7. 工单：`jira.enabled` / `jira.configured` 是否为预期值，`jira.auto_send` 是否只在批准过的环境为 `true`。
+7. 工单：`jira.enabled` / `jira.configured` 是否为预期值，`jira.auto_send` 是否只在批准过的环境为 `true`；误关时用界面开关或 `python scripts/jira.py on` 立即恢复（状态在 `data/jira/state.json`，无需重启）。
 
 ### 4.2 常见故障处置
 

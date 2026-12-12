@@ -1,18 +1,21 @@
-"""PostgreSQL 存储（可选依赖 ``psycopg`` 3.x）。
+"""PostgreSQL storage (optional dependency: ``psycopg`` 3.x).
 
-定位：**与 JsonStore 同接口的持久化实现**，用于多实例部署与长期审计。
-检索逻辑不在这里重复实现——``load_index()`` 还原出与 ``index.json`` 同形状的 payload
-（含向量），检索仍走 ``SearchIndex`` / ``SearchService``，两条存储路径的行为因此一致。
+Purpose: **a persistence implementation with the same interface as JsonStore**, for multi-instance
+deployments and long-term audit. Retrieval logic is not reimplemented here -- ``load_index()`` rebuilds a
+payload with the same shape as ``index.json`` (vectors included), and retrieval still goes through
+``SearchIndex`` / ``SearchService``, so both storage paths behave identically.
 
-三个刻意的取舍：
+Three deliberate trade-offs:
 
-1. **快照式写入**：一次 ``save_index`` 在一个事务里整体替换 documents/chunks/embeddings。
-   索引是「某一时刻的只读视图」，分区级增删改带来的部分可见状态比全量替换更危险；
-   真实增量同步属于摄取层（docs/05），不是检索进程启动路径要做的事。
-2. **向量列用 ``double precision[]``**：不强依赖 pgvector 扩展。数据量到不了 ANN 的规模时，
-   精确余弦足够；需要 HNSW 时按 docs/04 §2.4 建 ``halfvec`` 表，接口不变。
-3. **表结构是 docs/04 §2 的可执行子集**：字段语义一致，主键用 text（摄取产物里的
-   ``path#order-hash``），避免为了 uuid 再引一层映射。
+1. **Snapshot-style writes**: one ``save_index`` replaces documents/chunks/embeddings wholesale inside a
+   single transaction. The index is "a read-only view of one moment", and the partially visible state caused
+   by partition-level inserts/updates/deletes is more dangerous than full replacement; real incremental sync
+   belongs to the ingestion layer (docs/05), not to the retrieval process startup path.
+2. **Vector column uses ``double precision[]``**: no hard dependency on the pgvector extension. At data sizes
+   far below ANN scale, exact cosine is enough; when HNSW is needed, create a ``halfvec`` table per docs/04
+   §2.4 and the interface stays unchanged.
+3. **The table structure is an executable subset of docs/04 §2**: field semantics match, and the primary key
+   is text (the ``path#order-hash`` produced by ingestion), avoiding another uuid mapping layer.
 """
 
 from __future__ import annotations
@@ -25,11 +28,13 @@ from . import StoreUnavailable
 
 
 def _split_statements(sql: str) -> list[str]:
-    """去掉行注释后按分号切分 DDL。
+    """Strip line comments, then split the DDL on semicolons.
 
-    psycopg 的 ``execute`` 不保证支持一次多条语句（与驱动版本和参数化方式有关），
-    逐条执行行为最确定；schema 里不使用带分号的 DO 块，因此简单切分是安全的。
-    注释必须先剥离：只含注释的语句在 PG 里等价于空查询，部分驱动会直接报错。
+    psycopg's ``execute`` is not guaranteed to accept multiple statements in one call (it depends on the
+    driver version and on whether parameters are used), so executing one at a time is the most predictable
+    behaviour; the schema contains no DO blocks with semicolons inside, so simple splitting is safe.
+    Comments must be stripped first: a statement containing only comments is equivalent to an empty query in
+    PG and some drivers error out on it.
     """
     stripped = "\n".join(line.split("--", 1)[0] for line in sql.splitlines())
     return [statement.strip() for statement in stripped.split(";") if statement.strip()]
@@ -45,23 +50,23 @@ class PgStore:
     def __init__(self, dsn: str, schema_path: Path) -> None:
         if not (dsn or "").strip():
             raise StoreUnavailable(
-                "store.kind=pg 但未提供 DSN：设置 SA_STORE_DSN 或 DATABASE_URL，"
-                "例如 postgresql://user:pass@127.0.0.1:5432/kb"
+                "store.kind=pg but no DSN provided: set SA_STORE_DSN or DATABASE_URL, "
+                "for example postgresql://user:pass@127.0.0.1:5432/kb"
             )
         try:
             import psycopg  # type: ignore[import-not-found]
         except ImportError as exc:
             raise StoreUnavailable(
-                "store.kind=pg 需要 psycopg（3.x）：pip install 'psycopg[binary]'；"
-                "不安装时请把 store.kind 改回 json"
+                "store.kind=pg requires psycopg (3.x): pip install 'psycopg[binary]'; "
+                "set store.kind back to json if you do not want to install it"
             ) from exc
 
         self._psycopg = psycopg
         self._schema_path = Path(schema_path)
         try:
             self._conn = psycopg.connect(dsn, autocommit=False)
-        except Exception as exc:  # noqa: BLE001 - 连接失败的原始异常类型随驱动版本变化
-            raise StoreUnavailable(f"连接 PostgreSQL 失败：{exc}") from exc
+        except Exception as exc:  # noqa: BLE001 - the raw exception type for connection failures varies by driver version
+            raise StoreUnavailable(f"failed to connect to PostgreSQL: {exc}") from exc
 
         try:
             self.init_schema()
@@ -70,13 +75,13 @@ class PgStore:
             raise
         except Exception as exc:  # noqa: BLE001
             self.close()
-            raise StoreUnavailable(f"初始化 schema 失败（{self._schema_path}）：{exc}") from exc
+            raise StoreUnavailable(f"failed to initialise schema ({self._schema_path}): {exc}") from exc
 
-    # ------------------------------------------------------------------ 生命周期
+    # ------------------------------------------------------------------ Lifecycle
 
     def init_schema(self) -> None:
         if not self._schema_path.exists():
-            raise StoreUnavailable(f"schema 文件不存在：{self._schema_path}")
+            raise StoreUnavailable(f"schema file does not exist: {self._schema_path}")
         statements = _split_statements(self._schema_path.read_text(encoding="utf-8"))
         with self._conn.cursor() as cursor:
             for statement in statements:
@@ -86,7 +91,7 @@ class PgStore:
     def close(self) -> None:
         try:
             self._conn.close()
-        except Exception:  # noqa: BLE001 - 关闭失败不应掩盖调用方的真实错误
+        except Exception:  # noqa: BLE001 - a close failure must not mask the caller's real error
             pass
 
     def __enter__(self) -> "PgStore":
@@ -95,7 +100,7 @@ class PgStore:
     def __exit__(self, *exc_info: object) -> None:
         self.close()
 
-    # ------------------------------------------------------------------ 索引
+    # ------------------------------------------------------------------ Index
 
     def save_index(self, payload: Mapping[str, Any]) -> None:
         documents = list(payload.get("documents") or [])
@@ -126,8 +131,8 @@ class PgStore:
                 )
             )
 
-        # 没有 chunk 的文档（被拒绝/待复核）也要进目录：否则 /v1/documents 与 JsonStore
-        # 的口径不一致，排障时会误以为文档「消失了」
+        # Documents without chunks (rejected / needs review) must still enter the catalogue: otherwise
+        # /v1/documents would disagree with JsonStore, and troubleshooting would conclude a document "vanished"
         for path, meta in doc_states.items():
             if path in aggregates:
                 continue
@@ -172,7 +177,7 @@ class PgStore:
             vector_rows.append((str(chunk_id), model, dim, [float(value) for value in values]))
 
         with self._conn.cursor() as cursor:
-            # 子表先删：chunk_embeddings → chunks → documents（FK 级联亦可，显式更清楚）
+            # Delete child tables first: chunk_embeddings -> chunks -> documents (FK cascade would work too, explicit is clearer)
             cursor.execute("DELETE FROM chunk_embeddings")
             cursor.execute("DELETE FROM chunks")
             cursor.execute("DELETE FROM documents")
@@ -289,10 +294,10 @@ class PgStore:
             vectors: dict[str, Any] | None = None
             if models:
                 if len(models) > 1:
-                    # 同表混放多个模型的向量等于给检索注入噪声；切换必须显式（docs/04 §2.4）
+                    # Mixing vectors from multiple models in one table injects noise into retrieval; switching must be explicit (docs/04 §2.4)
                     raise StoreUnavailable(
-                        f"chunk_embeddings 中存在多个 embedding 版本：{models}；"
-                        "请按 docs/04 §5 完成版本切换后再启动"
+                        f"chunk_embeddings contains multiple embedding versions: {models}; "
+                        "complete the version switch per docs/04 §5 before starting"
                     )
                 model, dim = models[0]
                 cursor.execute("SELECT chunk_id, embedding FROM chunk_embeddings")
@@ -343,7 +348,7 @@ class PgStore:
             row = cursor.fetchone()
         return int(row[0]) if row else 0
 
-    # ------------------------------------------------------------------ 审计
+    # ------------------------------------------------------------------ Audit
 
     def record_search(self, event: Mapping[str, Any]) -> None:
         with self._conn.cursor() as cursor:
@@ -384,15 +389,16 @@ class PgStore:
             )
         self._conn.commit()
 
-    # ------------------------------------------------------------------ 内部
+    # ------------------------------------------------------------------ Internal
 
     @staticmethod
     def _aggregate_documents(chunks: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
-        """从 chunk 聚合出文档级展示字段（标题/版本/废弃/URL）。
+        """Aggregate document-level display fields (title/version/deprecation/URL) from chunks.
 
-        这些字段在 chunk 上都有冗余，聚合只是把它们提到文档层，避免 ``/v1/documents``
-        再跑一次 join。规则：标题与 URL 取第一个非空值，版本取第一个出现的具体版本
-        （同一文档混版本属于摄取层错误，这里不试图纠正）。
+        These fields are redundant on every chunk; aggregating just lifts them to the document level so
+        ``/v1/documents`` does not need another join. Rules: title and URL take the first non-empty value,
+        version takes the first concrete version seen (mixed versions within one document is an ingestion
+        bug; this code does not try to correct it).
         """
         aggregates: dict[str, dict[str, Any]] = {}
         for chunk in chunks:

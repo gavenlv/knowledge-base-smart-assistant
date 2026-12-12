@@ -1,8 +1,9 @@
-"""OpenAI 兼容的假网关（仅测试用）。
+"""OpenAI-compatible fake gateway (test-only).
 
-为什么要真的起一个 HTTP 服务，而不是 mock 掉客户端：
-mock 只能验证「我以为的协议」，起服务才能覆盖 URL 拼接、请求头、超时、非 2xx、
-JSON 边界这些真正会出问题的地方。这些地方出错时，生产环境的表现是「永远降级」而不是报错。
+Why a real HTTP server instead of mocking the client:
+a mock can only verify "the protocol as I imagined it"; a real server covers URL joining, request
+headers, timeouts, non-2xx responses and JSON edge cases -- the places that actually break. When
+one of them breaks, production shows "always degraded" rather than an error.
 """
 
 from __future__ import annotations
@@ -16,24 +17,28 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-_COUNT_RE = re.compile(r"共 (\d+) 条")
+_COUNT_RE = re.compile(r"Candidate passages \((\d+) in total\)")
 
 
 class FakeGateway:
-    """可编排行为的假网关。
+    """Fake gateway with scriptable behaviour.
 
-    ``chat_behaviors`` / ``rerank_behaviors`` 支持字符串或列表：列表按调用次数依次消费，
-    用来测「第一次输出不合法、重试成功」这类场景。
+    ``chat_behaviors`` / ``rerank_behaviors`` accept a string or a list: a list is consumed one
+    entry per call, which covers cases such as "the first output is invalid, the retry succeeds".
     """
 
     def __init__(self) -> None:
         self.chat_behaviors: list[str] | str = "ok"
         self.rerank_behaviors: list[str] | str = "ok"
-        # embeddings 行为：ok / error / bad / partial / dim（返回双倍维度）
+        # embeddings behaviour: ok / error / bad / partial / dim (returns twice the dimension)
         self.embeddings_behaviors: list[str] | str = "ok"
         self.embedding_dim = 64
-        # 直接指定 chat 返回的文本（回答生成类测试用），None 表示按 behavior 生成排序 JSON
+        # Text returned by chat directly (used by answer-generation tests); None means "generate the
+        # ordering JSON according to the behaviour"
         self.chat_content: str | None = None
+        # Per-call contents, consumed one entry per chat call (last entry repeats). Needed once one
+        # request makes two chat calls -- conversation rewrite followed by answer generation.
+        self.chat_contents: list[str] = []
         self.delay_s = 0.0
         self.chat_calls = 0
         self.rerank_calls = 0
@@ -46,7 +51,7 @@ class FakeGateway:
         self._server.gateway = self  # type: ignore[attr-defined]
         self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
 
-    # -------------------------------------------------------------- 生命周期
+    # -------------------------------------------------------------- lifecycle
 
     def start(self) -> "FakeGateway":
         self._thread.start()
@@ -67,7 +72,7 @@ class FakeGateway:
         host, port = self._server.server_address[:2]
         return f"http://{host}:{port}/v1"
 
-    # -------------------------------------------------------------- 行为编排
+    # -------------------------------------------------------------- behaviour scripting
 
     @staticmethod
     def _next(behaviors: list[str] | str, index: int) -> str:
@@ -100,6 +105,8 @@ class FakeGateway:
 
         if behavior == "malformed":
             content = "抱歉，我无法完成这个排序任务。"
+        elif self.chat_contents:
+            content = self.chat_contents[min(self.chat_calls - 1, len(self.chat_contents) - 1)]
         elif self.chat_content is not None:
             content = self.chat_content
         elif behavior == "truncated":
@@ -133,12 +140,12 @@ class FakeGateway:
         top_n = min(int(payload.get("top_n") or len(documents)), len(documents))
 
         if behavior == "lower":
-            # 距离型分数：越小越相关
+            # distance-style scores: smaller is more relevant
             results = [{"index": i, "relevance_score": float(i) + 1.0} for i in range(len(documents))]
         elif behavior == "score_key":
             results = [{"index": i, "score": 1.0 / (i + 1)} for i in range(len(documents))]
         elif behavior == "sparse":
-            # 只返回一部分候选，验证缺失项被保留并置底
+            # return only a subset of the candidates, to verify missing ones are kept and pushed down
             results = [{"index": i, "relevance_score": float(len(documents) - i)} for i in range(max(1, len(documents) // 2))]
         else:
             results = [
@@ -149,10 +156,11 @@ class FakeGateway:
         return 200, {"results": results[:top_n]}
 
     def _embeddings(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-        """确定性的字符三元组哈希向量。
+        """Deterministic character-trigram hashed vectors.
 
-        测试需要「同一文本同一向量、不同文本向量不同」，但不关心语义质量：
-        哈希向量恰好满足这两点，还能验证客户端是否按 index 还原顺序。
+        The tests need "same text, same vector; different text, different vector" but do not care
+        about semantic quality: hashed vectors satisfy exactly that and also verify whether the
+        client restores order by ``index``.
         """
         self.embeddings_calls += 1
         self.last_embeddings_payload = payload
@@ -196,7 +204,7 @@ class FakeGateway:
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler 约定
+    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler convention
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b"{}"
         try:
@@ -222,8 +230,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(encoded)
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
-            # 客户端超时后主动断开是预期行为（超时测试依赖它），不打印堆栈
+            # A client hanging up after its own timeout is expected (timeout tests depend on it),
+            # so do not print a stack trace
             pass
 
     def log_message(self, *args: object) -> None:
-        """静默：测试输出里不需要访问日志。"""
+        """Silent: test output does not need access logs."""

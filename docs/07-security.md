@@ -197,6 +197,14 @@ flowchart TB
 
 工单回复与问答有本质区别：**它是写操作，发出去就收不回**。因此这里比 `/v1/ask` 多一层「敢不敢说」的判定，且默认答案是「不说，等人看」。
 
+### 10.0 运行期开关（第一道闸）
+
+`jira.enabled` 只是启动初值；实际状态由界面开关 / `POST /v1/jira/enable` / `scripts/jira.py on|off` 决定，并持久化到 `data/jira/state.json`（只有 `{enabled, updated_at}`，不含任何凭据）。
+
+- 关闭时 `sync` / `drafts` / `confirm` / `reject` 全部返回 503 `jira_disabled`，**不会读取工单、也不会写评论**；
+- 开关只控制「读不读、发不发」，**不替代**下面的自动发送门禁——打开后仍然默认只出草稿；
+- 凭据不全时服务根本不装配，开关接口返回 503 `jira_unavailable`，避免「打开了但其实没配」。
+
 ### 10.1 四重开关（全部成立才可能自动发送）
 
 | # | 开关 | 默认 | 作用 |
@@ -223,7 +231,7 @@ flowchart TB
 
 ### 10.3 写操作的其它约束
 
-- **人工确认必须显式**：`POST /v1/jira/drafts/{id}/confirm` 要求请求体 `{"confirm": true}`，缺省 400 `confirmation_required`；界面不提供「一键全发」。
+- **开关与确认都要显式**：开关是独立接口，人工确认必须 `{"confirm": true}`；界面不提供「一键全发」，也没有把开关与自动回复绑在一起的快捷入口。
 - **只对 `draft` 状态生效**：已发送返回 409，已忽略的草稿不能再发（避免重复评论）。
 - **失败不标记成功**：Jira 调用失败时草稿保持 `draft` 并写入 `error`，绝不出现「记成已发、实际没发」。
 - **凭据不外泄**：错误信息截断且不含 `Authorization`；`/healthz` 只报告 `enabled/configured/auto_send/projects`。

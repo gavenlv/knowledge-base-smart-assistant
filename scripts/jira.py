@@ -1,23 +1,26 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Jira 工单处理：拉取工单 → 检索并生成回复草稿 → 人工确认后回复。
+"""Jira ticket handling: pull tickets -> retrieve and generate reply drafts -> reply after manual confirmation.
 
-用法：
-    python scripts/build_index.py                       # 先建索引（不需要 Key）
-    python scripts/jira.py on                           # 打开工单系统（运行期开关，重启后保持）
-    python scripts/jira.py off                          # 关闭工单系统（接口立即返回 503）
-    python scripts/jira.py list                         # 看待确认草稿
-    python scripts/jira.py sync                         # 按配置的 JQL/项目拉取并生成草稿
+Usage:
+    python scripts/build_index.py                       # build the index first (no key needed)
+    python scripts/jira.py on                           # turn the ticket system on (runtime switch, kept across restarts)
+    python scripts/jira.py off                          # turn the ticket system off (endpoints return 503 immediately)
+    python scripts/jira.py list                         # view drafts awaiting confirmation
+    python scripts/jira.py sync                         # pull by the configured JQL/projects and generate drafts
     python scripts/jira.py sync --jql 'project = SUP' --limit 5
-    python scripts/jira.py show <draft_id>              # 看某条草稿全文
-    python scripts/jira.py confirm <draft_id>           # 确认并写入 Jira 评论（不可撤销）
-    python scripts/jira.py reject <draft_id> --reason 已手工处理
+    python scripts/jira.py show <draft_id>              # view the full text of a draft
+    python scripts/jira.py confirm <draft_id>           # confirm and post the Jira comment (cannot be undone)
+    python scripts/jira.py reject <draft_id> --reason "handled manually"
 
-安全约定（与 API/界面完全一致）：
-- 默认只生成草稿，**不会**自动回复到 Jira；``sync --auto-send`` 也只是「允许尝试」，
-  仍需 ``jira.auto_send=true``、项目白名单与草稿质量门禁同时成立；
-- ``confirm`` 是唯一会对外发言的命令，且只对 ``status=draft`` 的草稿生效；
-- 发送失败时草稿保持 ``draft`` 状态，可直接重试（评论不幂等，可能重复一次）。
+Safety conventions (identical to the API/UI):
+- By default only drafts are generated; it **never** auto-replies to Jira. ``sync --auto-send`` only
+  means "allowed to try": ``jira.auto_send=true``, the project allowlist and the draft quality gates
+  must all hold as well;
+- ``confirm`` is the only command that speaks externally, and it only applies to drafts with
+  ``status=draft``;
+- when sending fails the draft stays in ``draft`` and can be retried directly (comments are not
+  idempotent and may be duplicated once).
 """
 
 from __future__ import annotations
@@ -50,7 +53,7 @@ from support_assistant.vector_index import VectorIndex  # noqa: E402
 def _build_service(settings: Settings):
     index_path = settings.ingest.index_path
     if not index_path.exists():
-        print(f"索引不存在：{index_path}\n请先运行：python scripts/build_index.py")
+        print(f"index not found: {index_path}\nrun this first: python scripts/build_index.py")
         return None
 
     vectors = None
@@ -69,30 +72,30 @@ def _build_service(settings: Settings):
     try:
         service = build_jira_service(settings, searcher, answerer)
     except ValueError as exc:
-        print(f"工单配置无效：{exc}")
+        print(f"invalid ticket configuration: {exc}")
         return None
     if service is None:
-        print("工单对接未配置：在 config/settings.local.yaml 填好 jira.base_url，")
-        print("再在 config/secrets.yaml 的 jira.api_token 填写凭据（Cloud 用 API Token，Server/DC 用 PAT）。")
-        print("配好后即可用 on/off 或界面开关切换是否启用，无需改配置文件。")
+        print("ticket integration is not configured: fill in jira.base_url in config/settings.local.yaml,")
+        print("then put credentials in jira.api_token in config/secrets.yaml (API Token for Cloud, PAT for Server/DC).")
+        print("once configured, use on/off or the UI switch to toggle it, with no config file changes.")
         return None
     if answerer is None:
-        print("[提示] 未配置 LLM Key：草稿只有检索到的候选资料，没有生成的结论段。")
+        print("[hint] no LLM key configured: drafts will only contain candidate material from retrieval, with no generated conclusion.")
     return service
 
 
 def _print_draft(draft: Draft, body: bool = False) -> None:
-    flag = "自动" if draft.mode == "auto" else "人工"
+    flag = "auto" if draft.mode == "auto" else "manual"
     print(f"{draft.id}  {draft.issue_key}  [{draft.status}/{flag}]  {draft.summary}")
     if draft.issue_url:
-        print(f"    工单：{draft.issue_url}")
-    print(f"    项目：{draft.project or '-'}   引用：{len(draft.citations)}   创建：{draft.created_at}")
+        print(f"    ticket: {draft.issue_url}")
+    print(f"    project: {draft.project or '-'}   citations: {len(draft.citations)}   created: {draft.created_at}")
     if draft.auto_send:
-        print("    满足自动发送条件：是")
+        print("    meets auto-send conditions: yes")
     if draft.blockers:
-        print(f"    需人工判断：{'、'.join(draft.blockers)}")
+        print(f"    needs human judgment: {', '.join(draft.blockers)}")
     if draft.error:
-        print(f"    备注：{draft.error}")
+        print(f"    note: {draft.error}")
     if body:
         print("    " + "-" * 56)
         for line in (draft.body or "").splitlines():
@@ -100,31 +103,31 @@ def _print_draft(draft: Draft, body: bool = False) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Jira 工单：生成草稿与人工确认回复")
+    parser = argparse.ArgumentParser(description="Jira tickets: generate drafts and confirm replies manually")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    list_cmd = sub.add_parser("list", help="列出草稿")
-    list_cmd.add_argument("--status", choices=["draft", "sent", "rejected", "failed"], help="只看某个状态")
-    list_cmd.add_argument("--limit", type=int, default=30, help="最多显示多少条（默认 30）")
-    list_cmd.add_argument("--json", action="store_true", help="输出 JSON，便于脚本处理")
+    list_cmd = sub.add_parser("list", help="list drafts")
+    list_cmd.add_argument("--status", choices=["draft", "sent", "rejected", "failed"], help="only show one status")
+    list_cmd.add_argument("--limit", type=int, default=30, help="maximum number of entries to show (default 30)")
+    list_cmd.add_argument("--json", action="store_true", help="output JSON for scripting")
 
-    sync_cmd = sub.add_parser("sync", help="拉取工单并生成草稿")
-    sync_cmd.add_argument("--jql", help="覆盖配置里的 JQL；留空则用 jira.jql 或按 projects 生成")
-    sync_cmd.add_argument("--limit", type=int, help="本次最多处理多少张工单，默认取 jira.max_results")
-    sync_cmd.add_argument("--auto-send", action="store_true", help="允许自动发送（仍需配置总开关与项目白名单）")
+    sync_cmd = sub.add_parser("sync", help="pull tickets and generate drafts")
+    sync_cmd.add_argument("--jql", help="override the configured JQL; leave empty to use jira.jql or build one from projects")
+    sync_cmd.add_argument("--limit", type=int, help="maximum number of tickets to handle this run, defaults to jira.max_results")
+    sync_cmd.add_argument("--auto-send", action="store_true", help="allow automatic sending (the global switch and project allowlist still apply)")
 
-    show_cmd = sub.add_parser("show", help="查看草稿全文")
+    show_cmd = sub.add_parser("show", help="show the full text of a draft")
     show_cmd.add_argument("draft_id")
 
-    sub.add_parser("on", help="打开工单系统（运行期开关，重启后保持）")
-    sub.add_parser("off", help="关闭工单系统（所有工单接口立即返回 503）")
+    sub.add_parser("on", help="turn the ticket system on (runtime switch, kept across restarts)")
+    sub.add_parser("off", help="turn the ticket system off (all ticket endpoints return 503 immediately)")
 
-    confirm_cmd = sub.add_parser("confirm", help="确认草稿并写入 Jira 评论（对外发言，不可撤销）")
+    confirm_cmd = sub.add_parser("confirm", help="confirm the draft and post the Jira comment (speaks externally, cannot be undone)")
     confirm_cmd.add_argument("draft_id")
 
-    reject_cmd = sub.add_parser("reject", help="忽略草稿，不回复")
+    reject_cmd = sub.add_parser("reject", help="ignore the draft without replying")
     reject_cmd.add_argument("draft_id")
-    reject_cmd.add_argument("--reason", default="", help="忽略原因（写进草稿备注，便于后续改进）")
+    reject_cmd.add_argument("--reason", default="", help="reason for ignoring (stored in the draft note, useful for later improvements)")
 
     args = parser.parse_args(argv)
 
@@ -136,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command in {"on", "off"}:
             enabled = service.set_enabled(args.command == "on")
-            print(("工单系统已打开" if enabled else "工单系统已关闭") + "（立即生效，重启后保持该状态）")
+            print(("ticket system is now on" if enabled else "ticket system is now off") + " (effective immediately, kept across restarts)")
             return 0
 
         if args.command == "list":
@@ -144,60 +147,60 @@ def main(argv: list[str] | None = None) -> int:
             if args.json:
                 print(json.dumps([draft.to_dict() for draft in drafts], ensure_ascii=False, indent=2))
             elif not drafts:
-                print("没有草稿。先运行：python scripts/jira.py sync")
+                print("no drafts. run this first: python scripts/jira.py sync")
             else:
                 pending = sum(1 for draft in drafts if draft.status == "draft")
-                print(f"共 {len(drafts)} 条，其中待确认 {pending} 条\n")
+                print(f"{len(drafts)} total, {pending} awaiting confirmation\n")
                 for draft in drafts:
                     _print_draft(draft)
             return 0
 
         if args.command == "sync":
             summary = service.sync(jql=args.jql, limit=args.limit, auto_send=args.auto_send)
-            print(f"JQL：{summary['jql']}")
+            print(f"JQL: {summary['jql']}")
             print(
-                f"扫描 {summary['scanned']} 张 → 新建草稿 {summary['created']} 条"
-                f"（跳过 {len(summary['skipped'])}，自动发送 {summary['sent']}，失败 {len(summary['failed'])}）"
+                f"scanned {summary['scanned']} tickets -> created {summary['created']} drafts"
+                f" (skipped {len(summary['skipped'])}, auto-sent {summary['sent']}, failed {len(summary['failed'])})"
             )
             for item in summary["skipped"]:
-                print(f"  跳过 {item['issue']}：{item['reason']}")
+                print(f"  skipped {item['issue']}: {item['reason']}")
             for item in summary["failed"]:
-                print(f"  失败 {item['issue']}：{item['reason']}")
+                print(f"  failed {item['issue']}: {item['reason']}")
             if summary["created"]:
-                print("\n下一步：python scripts/jira.py list  查看草稿；confirm <id> 才会回复到 Jira。")
+                print("\nnext: python scripts/jira.py list  to view drafts; only confirm <id> replies to Jira.")
             return 0
 
         if args.command == "show":
             draft = service.queue.get(args.draft_id)
             if draft is None:
-                print(f"草稿不存在：{args.draft_id}")
+                print(f"draft not found: {args.draft_id}")
                 return 1
             _print_draft(draft, body=True)
             return 0
 
         if args.command == "confirm":
             draft = service.send(args.draft_id, mode="manual")
-            print(f"已回复到 Jira：{draft.issue_key}（草稿 {draft.id}）")
+            print(f"replied to Jira: {draft.issue_key} (draft {draft.id})")
             return 0
 
         draft = service.reject(args.draft_id, reason=args.reason)
-        print(f"已忽略草稿 {draft.id}（{draft.issue_key}），不会回复到 Jira。")
+        print(f"draft {draft.id} ({draft.issue_key}) ignored, Jira will not be replied to.")
         return 0
     except KeyError as exc:
-        print(f"草稿不存在：{exc}")
+        print(f"draft not found: {exc}")
         return 1
     except ValueError as exc:
-        print(f"状态冲突：{exc}")
+        print(f"state conflict: {exc}")
         return 1
     except JiraDisabled as exc:
-        print(f"工单系统已关闭：{exc}\n打开：python scripts/jira.py on")
+        print(f"ticket system is off: {exc}\nturn it on: python scripts/jira.py on")
         return 2
     except JiraUnavailable as exc:
-        print(f"工单功能不可用：{exc}")
+        print(f"ticket feature unavailable: {exc}")
         return 2
     except JiraError as exc:
-        print(f"Jira 调用失败：{exc}")
-        print("草稿仍保持待确认状态，修复后可重新执行 confirm。")
+        print(f"Jira call failed: {exc}")
+        print("the draft is still awaiting confirmation; re-run confirm after the problem is fixed.")
         return 1
 
 

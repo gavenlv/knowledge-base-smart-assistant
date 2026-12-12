@@ -1,9 +1,10 @@
-"""测试用 Jira 假服务（线程 HTTP，无外部依赖）。
+"""Fake Jira service for tests (threaded HTTP, no external dependencies).
 
-只实现本仓库用到的 5 个端点，但尽量保持与真实 Jira 一致的形状：
-- issue 的 description 既可以是纯文本（API v2）也可以是 ADF（API v3）；
-- search 支持 ``/search`` 与 Cloud 新端点 ``/search/jql``，用来验证回退逻辑；
-- 记录 Authorization 头与请求路径，便于断言鉴权方式和回退行为。
+Only the 5 endpoints this repository uses are implemented, but the shapes stay as close to real
+Jira as possible:
+- an issue ``description`` may be plain text (API v2) or ADF (API v3);
+- search supports both ``/search`` and the Cloud endpoint ``/search/jql``, to verify the fallback;
+- the Authorization header and request paths are recorded, making auth and fallback assertions easy.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ class FakeJira:
         self.labels: dict[str, list[str]] = {}
         self.search_paths: list[str] = []
         self.auth_headers: list[str | None] = []
-        # 行为开关
+        # Behaviour switches
         self.expected_auth: str | None = None
         self.search_legacy_status = 200
         self.search_status = 200
@@ -59,7 +60,7 @@ class FakeJira:
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
-    # ------------------------------------------------------------------ 生命周期
+    # ------------------------------------------------------------------ lifecycle
 
     def start(self) -> "FakeJira":
         fake = self
@@ -104,7 +105,7 @@ class FakeJira:
         host, port = self._server.server_address[:2]
         return f"http://{host}:{port}"
 
-    # ------------------------------------------------------------------ 数据
+    # ------------------------------------------------------------------ data
 
     def add_issue(self, key: str, summary: str, description: Any, **kwargs: Any) -> None:
         self.issues[key] = issue_payload(key, summary, description, **kwargs)
@@ -117,7 +118,7 @@ class FakeJira:
             bodies.append(body if isinstance(body, str) else json.dumps(body, ensure_ascii=False))
         return bodies
 
-    # ------------------------------------------------------------------ 路由
+    # ------------------------------------------------------------------ routing
 
     def _handle(self, handler: BaseHTTPRequestHandler, method: str) -> None:
         route = urlsplit(handler.path)
@@ -175,9 +176,9 @@ class FakeJira:
             return
 
         self._send(handler, 404, {"errorMessages": [f"no route: {method} {path}"]})
-        _ = parse_qs(route.query)  # 保留解析，便于将来按 JQL 过滤
+        _ = parse_qs(route.query)  # keep parsing for future JQL filtering
 
-    # ------------------------------------------------------------------ 工具
+    # ------------------------------------------------------------------ helpers
 
     def _read_json(self, handler: BaseHTTPRequestHandler) -> dict[str, Any]:
         length = int(handler.headers.get("Content-Length") or 0)

@@ -1,13 +1,17 @@
-"""L2 重排：LLM listwise。
+"""L2 rerank: LLM listwise.
 
-网关没有 rerank 端点时（大概率情况），用一次小模型调用做整体排序。
-相对 L1 的代价是延迟与成本，相对 L3 的收益是能理解「语义近似但措辞不同」的问题。
+When the gateway has no rerank endpoint (the likely case), use a single small-model call to rank
+the whole list. The cost compared with L1 is latency and money; the gain compared with L3 is the
+ability to understand phrasing that is semantically close but worded differently.
 
-三条实现约束来自 docs/10 §4.2：
+Three implementation constraints come from docs/10 §4.2:
 
-1. **一次请求，不做 pair-wise**：30 个候选 pair-wise 是 435 次调用，延迟与成本都不可接受；
-2. **候选必须携带版本与废弃标记**：否则模型会把 v1 的旧写法排在 v2.3 前面；
-3. **输出不合法先重试一次，仍失败则降级**：不要在这里做复杂的启发式修复，排序结果错了比没有排序更危险。
+1. **One request, no pair-wise**: 30 candidates pair-wise means 435 calls, unacceptable in both
+   latency and cost;
+2. **Candidates must carry version and deprecation markers**: otherwise the model will rank the
+   old v1 wording above v2.3;
+3. **Invalid output gets one retry, then degrade**: do not attempt clever heuristic repair here;
+   a wrong ordering is more dangerous than no ordering.
 """
 
 from __future__ import annotations
@@ -18,15 +22,18 @@ from typing import Any, Callable, Iterable, Mapping
 from ..llm.client import ChatClient, LLMError, LLMResponseError, LLMTimeout, parse_json_object
 from .types import Candidate, RankedCandidate, RerankUnavailable
 
-SYSTEM_PROMPT = """你是企业知识库的检索结果排序器。
-你的唯一任务：判断每条候选片段能否直接回答用户问题，并按「能回答的程度」从高到低排序。
+SYSTEM_PROMPT = """You are the result ranker for an enterprise knowledge base.
+Your only task: decide whether each candidate passage can directly answer the user's question,
+and sort them from most answerable to least.
 
-规则：
-1. 只输出 JSON，形如 {"order": [3, 1, 2]}。数字是候选编号，必须覆盖全部候选、不重复。
-2. 不要输出解释、不要输出 Markdown、不要改写片段内容。
-3. 标记 deprecated=已废弃 的候选，只有当问题明确在问旧版本时才排在前面，否则一律排在同类未废弃候选之后。
-4. 错误码、配置字段名完全匹配的候选优先。
-5. 若所有候选都不相关，按给定编号顺序原样输出。
+Rules:
+1. Output JSON only, shaped like {"order": [3, 1, 2]}. The numbers are candidate indices; they must cover
+   every candidate exactly once, with no duplicates.
+2. Do not output explanations, do not output Markdown, do not rewrite passage content.
+3. For candidates marked deprecated=yes, rank them ahead only when the question is explicitly about the old
+   version; otherwise always rank them behind non-deprecated candidates of the same kind.
+4. Candidates whose error codes or configuration field names match exactly come first.
+5. If no candidate is relevant, output the given index order unchanged.
 """
 
 _ORDER_KEYS = ("order", "ranking", "indices", "result", "sorted", "results")
@@ -34,15 +41,17 @@ _ORDER_KEYS = ("order", "ranking", "indices", "result", "sorted", "results")
 
 @dataclass(frozen=True)
 class ListwiseConfig:
-    """L2 的运行参数。
+    """L2 runtime parameters.
 
-    ``timeout_s`` 默认 3 秒（docs/10 §4.2）。公网模型（如本地调试用的 DeepSeek）往返更慢，
-    验证时用 ``L2_TIMEOUT_S`` 放宽——但生产上不应放宽，超时就该降级，否则首 token 延迟失控。
+    ``timeout_s`` defaults to 3 seconds (docs/10 §4.2). Public models (such as DeepSeek used for
+    local debugging) have slower round-trips, so verification widens it via ``L2_TIMEOUT_S`` -- but
+    production must not widen it: on timeout we should degrade, otherwise first-token latency drifts.
     """
 
     shortlist: int = 30
-    # 160 字符 ≈ 30 候选 × 160 ≈ 4.8k 字符 ≈ 3k token，与 docs/10 §4.2 的输入预算对齐。
-    # 再长会挤占上下文预算且显著增加延迟，而排序只需要「开头能否回答」这一判断。
+    # 160 chars ≈ 30 candidates × 160 ≈ 4.8k chars ≈ 3k tokens, aligned with the input budget in docs/10 §4.2.
+    # Longer would eat the context budget and noticeably add latency, while ranking only needs
+    # the "can the opening answer it" judgement.
     max_chars: int = 160
     max_tokens: int = 900
     timeout_s: float = 3.0
@@ -51,13 +60,13 @@ class ListwiseConfig:
 
     def __post_init__(self) -> None:
         if not 1 <= self.shortlist <= 60:
-            raise ValueError("shortlist 必须在 1..60：超过 60 条时单次调用的输入与出错概率都不可控")
+            raise ValueError("shortlist must be within 1..60: beyond 60 items both input size and error rate per call become uncontrollable")
         if self.max_chars < 80:
-            raise ValueError("max_chars 过小：截断到 80 字符以下会丢掉错误码与字段名")
+            raise ValueError("max_chars too small: truncating below 80 characters loses error codes and field names")
         if self.timeout_s <= 0:
-            raise ValueError("timeout_s 必须为正")
+            raise ValueError("timeout_s must be positive")
         if self.retries < 0:
-            raise ValueError("retries 不得为负")
+            raise ValueError("retries must not be negative")
 
 
 class ListwiseReranker:
@@ -93,53 +102,54 @@ class ListwiseReranker:
                 order = self._parse_order(raw, len(pool))
                 return self._to_ranked(pool, order)
             except LLMTimeout as exc:
-                # 超时重试只会让首 token 延迟翻倍，直接降级
-                raise RerankUnavailable(f"listwise 超时：{exc}") from exc
+                # Retrying on timeout only doubles the first-token latency; degrade immediately
+                raise RerankUnavailable(f"listwise timed out: {exc}") from exc
             except LLMError as exc:
                 last_error = exc
                 if isinstance(exc, LLMResponseError) and attempt < attempts:
                     self._on_event("listwise_retry", {"attempt": attempt, "reason": str(exc)[:200]})
                     continue
-                raise RerankUnavailable(f"listwise 不可用：{exc}") from exc
+                raise RerankUnavailable(f"listwise unavailable: {exc}") from exc
 
-        raise RerankUnavailable(f"listwise 连续失败：{last_error}")
+        raise RerankUnavailable(f"listwise failed repeatedly: {last_error}")
 
-    # ------------------------------------------------------------------ 提示词
+    # ------------------------------------------------------------------ Prompt
 
     def _build_prompt(self, query: str, pool: list[Candidate]) -> str:
-        blocks: list[str] = [f"用户问题：{query}", "", f"候选片段（共 {len(pool)} 条）："]
+        blocks: list[str] = [f"User question: {query}", "", f"Candidate passages ({len(pool)} in total):"]
         for index, candidate in enumerate(pool, start=1):
             snippet = " ".join(candidate.text.split())[: self._config.max_chars]
             blocks.append(f"[{index}] {candidate.label()}")
             if candidate.title:
-                blocks.append(f"标题：{candidate.title}")
+                blocks.append(f"Title: {candidate.title}")
             blocks.append(snippet)
             blocks.append("")
-        blocks.append('只输出 JSON：{"order": [...]}')
+        blocks.append('Output JSON only: {"order": [...]}')
         return "\n".join(blocks)
 
-    # ------------------------------------------------------------------ 解析
+    # ------------------------------------------------------------------ Parsing
 
     def _parse_order(self, raw: str, pool_size: int) -> list[int]:
         data = parse_json_object(raw)
         order_raw = self._extract_order(data)
         if order_raw is None:
-            raise LLMResponseError(f"JSON 中没有可识别的排序字段：{sorted(data)[:6]}")
+            raise LLMResponseError(f"no recognisable ordering field in JSON: {sorted(data)[:6]}")
 
         order: list[int] = []
         for item in order_raw:
             value = item.get("index") if isinstance(item, Mapping) else item
             try:
-                number = int(value)  # 同时接受 3 / "3" / 3.0
+                number = int(value)  # accepts 3 / "3" / 3.0 alike
             except (TypeError, ValueError):
                 continue
             if 1 <= number <= pool_size and number not in order:
                 order.append(number)
 
         if not order:
-            raise LLMResponseError(f"排序结果为空或无合法编号：{order_raw[:10]}")
+            raise LLMResponseError(f"ordering is empty or has no valid indices: {order_raw[:10]}")
 
-        # 模型偶尔少给几条。缺失项按 RRF 原序补在末尾，并打点——不要猜测它们的位置
+        # The model occasionally returns fewer items. Missing ones are appended at the end in
+        # original RRF order, and the event is emitted -- do not guess their positions
         missing = [i for i in range(1, pool_size + 1) if i not in order]
         if missing:
             self._on_event("listwise_partial", {"missing": len(missing), "returned": len(order)})
@@ -148,7 +158,7 @@ class ListwiseReranker:
 
     @staticmethod
     def _extract_order(data: Mapping[str, Any]) -> list[Any] | None:
-        """兼容不同模型的输出形状：{"order":[1,2]} / {"ranking":[{"index":1}, ...]}。"""
+        """Tolerate different model output shapes: {"order":[1,2]} / {"ranking":[{"index":1}, ...]}."""
         for key in _ORDER_KEYS:
             value = data.get(key)
             if isinstance(value, list) and value:
@@ -164,7 +174,7 @@ class ListwiseReranker:
         total = len(pool)
         ranked: list[RankedCandidate] = []
         for position, number in enumerate(order, start=1):
-            # 位置分：第 1 名 1.0，最后一名 1/n。只用于同一次结果内部可比。
+            # Position score: 1.0 for first place, 1/n for last. Only comparable within one result set.
             score = (total - position + 1) / total
             ranked.append(
                 RankedCandidate(

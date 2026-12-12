@@ -1,9 +1,11 @@
-"""工单分诊测试：草稿生成与「自动发送门禁」。
+"""Ticket triage tests: draft generation and the "may be sent automatically" gates.
 
-重点不是「回答好不好」，而是**门禁不会误开**：
-- 没有模型、证据不足、引用不够、主要依据是废弃文档、项目不在白名单、正文过长，
-  任何一条都必须让 ``auto_send`` 保持 False；
-- 同时草稿仍然要生成（人只需少量修改），这是系统在低置信度下仍有价值的前提。
+The point is not "is the answer good" but that **the gates never open by mistake**: no model,
+insufficient evidence, too few citations, the top hit being a deprecated document, the project not
+being allowlisted, or the body being too long -- any one of them must keep ``auto_send`` False.
+
+At the same time the draft must still be produced (a human only needs to make small edits), which
+is the precondition for the system to remain valuable at low confidence.
 """
 
 from __future__ import annotations
@@ -161,7 +163,7 @@ class TicketTriagerTest(unittest.TestCase):
         self.assertEqual(draft.blockers, ())
         self.assertTrue(draft.auto_send)
         self.assertTrue(draft.citations)
-        self.assertIn("参考资料", draft.body)
+        self.assertIn("References:", draft.body)
         self.assertIn("https://docs.internal.example/corpus/docs/ops/probe.mdx", draft.body)
 
     def test_without_llm_only_candidates_and_no_auto_send(self) -> None:
@@ -179,10 +181,15 @@ class TicketTriagerTest(unittest.TestCase):
         self.assertFalse(draft.auto_send)
 
     def test_refused_answer_blocks(self) -> None:
-        answerer = StubAnswerer(text="现有文档未覆盖。", refused=True, reason="没有检索到可用资料", citations=0)
+        answerer = StubAnswerer(
+            text="现有文档未覆盖。",
+            refused=True,
+            reason="no usable material was retrieved",
+            citations=0,
+        )
         draft = self.triager(answerer=answerer).draft(issue())
 
-        self.assertIn("refused:没有检索到可用资料", draft.blockers)
+        self.assertIn("refused:no usable material was retrieved", draft.blockers)
         self.assertFalse(draft.auto_send)
 
     def test_uncited_answer_blocks(self) -> None:

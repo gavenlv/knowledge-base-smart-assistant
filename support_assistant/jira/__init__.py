@@ -1,4 +1,4 @@
-"""Jira 工单助手：读工单 → 检索 → 草稿 → 人工确认/自动回复。"""
+"""Jira ticket assistant: read tickets -> retrieve -> draft -> manual confirmation / auto reply."""
 
 from __future__ import annotations
 
