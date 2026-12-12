@@ -1,0 +1,158 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: appdeployments.paas.internal.example
+  labels:
+    paas.io/component: control-plane
+spec:
+  group: paas.internal.example
+  scope: Namespaced
+  names:
+    plural: appdeployments
+    singular: appdeployment
+    kind: AppDeployment
+    shortNames:
+      - appd
+  versions:
+    - name: v2
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: ["spec"]
+          properties:
+            spec:
+              type: object
+              additionalProperties: false
+              required: ["runtime", "resources", "network"]
+              properties:
+                runtime:
+                  type: object
+                  additionalProperties: false
+                  required: ["provider", "region"]
+                  properties:
+                    provider:
+                      type: string
+                      enum: [gcp, aws, azure, ivm, iks]
+                    region:
+                      type: string
+                    nodePool:
+                      type: string
+                      enum: [general, memory, gpu]
+                    tolerations:
+                      type: array
+                      items:
+                        type: object
+                        additionalProperties: false
+                        properties:
+                          key: { type: string }
+                          value: { type: string }
+                          effect: { type: string }
+                resources:
+                  type: object
+                  additionalProperties: false
+                  required: ["requests"]
+                  properties:
+                    requests:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        cpu:
+                          type: string
+                          pattern: '^[0-9]+(m|\.[0-9]+)?$'
+                        memory:
+                          type: string
+                          pattern: '^[0-9]+(Mi|Gi|M|G)$'
+                    limits:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        memory:
+                          type: string
+                          pattern: '^[0-9]+(Mi|Gi|M|G)$'
+                network:
+                  type: object
+                  additionalProperties: false
+                  required: ["subdomain"]
+                  properties:
+                    subdomain:
+                      type: string
+                      pattern: '^[a-z0-9]([a-z0-9-]{1,38})[a-z0-9]$'
+                    egress:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        allow:
+                          type: array
+                          items:
+                            type: string
+                database:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    pgMaker:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        plan:
+                          type: string
+                          enum: [small, medium, large]
+                        version:
+                          type: string
+                          enum: ["14", "15", "16"]
+                        name:
+                          type: string
+                deploy:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    strategy:
+                      type: string
+                      enum: [rolling, blueGreen, canary]
+                    readinessProbe:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        path:
+                          type: string
+                          pattern: '^/.*$'
+                scan:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    blockOn:
+                      type: string
+                      enum: [none, high, critical]
+                    waivers:
+                      type: array
+                      items:
+                        type: object
+                        additionalProperties: false
+                        required: ["cve", "reason", "expiresAt"]
+                        properties:
+                          cve:
+                            type: string
+                            pattern: '^CVE-[0-9]{4}-[0-9]{4,}$'
+                          reason:
+                            type: string
+                          expiresAt:
+                            type: string
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Provider
+          type: string
+          jsonPath: .spec.runtime.provider
+        - name: Subdomain
+          type: string
+          jsonPath: .spec.network.subdomain
+        - name: Strategy
+          type: string
+          jsonPath: .spec.deploy.strategy
+        - name: Phase
+          type: string
+          jsonPath: .status.phase
+      schemaValidationNote: |
+        additionalProperties: false 是刻意的。未知字段一律拒绝，返回 ERR_DEPLOY_3105。
+        v2 中 resources.cpu 不存在，只有 resources.requests.cpu 与 resources.limits.memory。

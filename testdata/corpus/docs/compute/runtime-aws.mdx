@@ -1,0 +1,68 @@
+---
+title: AWS 运行平台
+owner: platform-runtime
+platform_version: v2.3
+tags: [compute, aws]
+updated: 2026-09-12
+---
+
+import { Callout } from '@paas/docs-ui';
+
+# AWS 运行平台
+
+`runtime.provider: aws` 时，平台把服务部署到 EKS 托管节点组。
+
+## 配置
+
+```yaml
+runtime:
+  provider: aws
+  region: ap-northeast-1
+  # 可选：容量类型，默认 onDemand
+  capacity: spot
+```
+
+`capacity: spot` 可以显著降低成本，但节点可能在两分钟内被回收。
+平台会在回收前发起优雅下线（默认 30 秒），因此**要求服务能在 30 秒内处理完 SIGTERM**。
+
+支持的区域：`ap-northeast-1`、`ap-southeast-1`、`eu-central-1`、`us-east-1`。
+
+## 身份与权限
+
+服务通过 IAM Roles for Service Accounts（IRSA）获得 AWS 权限。绑定方式是在控制台选择 IAM 角色，平台自动注入令牌卷。
+
+| 场景 | 最小权限建议 |
+|---|---|
+| 读写 S3 前缀 | `s3:GetObject` / `s3:PutObject`，限定到具体前缀 |
+| 发送 SQS 消息 | `sqs:SendMessage` |
+| 读取 Secrets Manager | `secretsmanager:GetSecretValue`，限定到具体 ARN |
+
+## 入口与证书
+
+入站由平台管理的 ALB 承担，TLS 证书自动签发与续期，租户无需上传证书。
+自定义域名需要先在租户内完成域名归属校验，否则会返回 `ERR_NET_4021` 的 `domain_not_verified` 变体。
+
+## 资源与扩缩容
+
+- 使用 `capacity: spot` 时，建议至少保留 1 个 `onDemand` 实例承接突发流量；
+- 内存限制请显式声明，未声明时按请求值的 1.2 倍处理，容易在流量高峰被 OOM 杀掉；
+- 扩容采用「先扩后缩」策略，缩容有 5 分钟冷却期。
+
+## 出站访问
+
+默认经 NAT 网关出网。访问 VPC 内其他资源（如自建 Redis）需要在 `network.egress.allow` 中登记 CIDR，未登记时返回 `ERR_NET_4150`。
+
+## 已知限制
+
+| 限制 | 说明 |
+|---|---|
+| 不支持 DaemonSet | 需要节点级常驻进程时改用 IKS 或 IVM |
+| 单服务最大副本数 | 20（默认配额） |
+| 不支持 UDP 入站 | 需要 UDP 服务的场景改用 IVM |
+| Spot 节点无 SLA | 生产核心服务建议 `onDemand` |
+
+## 相关文档
+
+- [GCP 运行平台](./runtime-gcp.mdx)
+- [IKS 运行平台](./runtime-iks.mdx)
+- [出站访问与允许清单](../network/egress-allowlist.mdx)

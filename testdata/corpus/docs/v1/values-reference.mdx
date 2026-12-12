@@ -1,0 +1,75 @@
+---
+title: values 参考（v1）
+owner: platform-deploy
+platform_version: v1.8
+tags: [deploy, values, reference]
+updated: 2025-05-12
+---
+
+> **⚠️ 本文已停止维护**。字段名与当前版本不一致，请以 [应用清单与 values 参考](../deploy/app-spec-and-values.mdx) 为准。
+> 保留原因：仍有 v1 项目在运行，排障时需要对照旧字段名。
+
+# values 参考（v1）
+
+v1 的 `values.yaml` 与当前版本的差异集中在**资源字段的层级**上。下面是 v1 的完整字段表。
+
+## 资源
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `resources.cpu` | string | `500m` | CPU 请求与上限共用此值 |
+| `resources.memory` | string | `1Gi` | 内存请求与上限共用此值 |
+| `replicas` | number | `2` | 副本数 |
+
+```yaml
+# v1 values.yaml
+resources:
+  cpu: "500m"
+  memory: "1Gi"
+replicas: 2
+```
+
+> 在 v1 中，请求值与上限值无法分别设置，这是 v2 引入 `resources.requests` 与 `resources.limits` 的直接原因：所有服务都被迫按上限申请，集群超卖严重。
+
+## 其他字段
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `image.tag` | string | `latest` | 镜像标签；v2 已改为摘要固定 |
+| `env` | map[string]string | 空 | 环境变量，键值对形式 |
+| `ports` | []number | `[8080]` | 容器端口 |
+| `healthPath` | string | `/healthz` | v2 改名为 `deploy.readinessProbe.path` |
+| `domain` | string | 空 | 旧版自带域名 |
+| `tlsSecret` | string | 空 | 旧版自带证书 Secret 名 |
+
+## 字段变更对照
+
+| v1 字段 | v2 字段 | 备注 |
+|---|---|---|
+| `resources.cpu` | `resources.requests.cpu` | 已改名，且不再是上限 |
+| `resources.memory` | `resources.requests.memory` | 已改名 |
+| `resources.memory`（上限） | `resources.limits.memory` | 新增，需显式声明 |
+| `replicas` | `replicaCount` | 已改名（对齐 Chart 约定） |
+| `image.tag` | `image.digest` | 改为摘要，标签不再用于部署 |
+| `healthPath` | `deploy.readinessProbe.path` | 迁到 `app.yaml` |
+| `domain` | `network.subdomain` | 迁到 `app.yaml` |
+
+## 排障时的典型误用
+
+### 报 `field "resources.cpu" not found`
+
+说明配置里用了 v1 字段名。v2 校验器不认识 `resources.cpu`，会返回 `ERR_DEPLOY_3105` 并提示候选名 `resources.requests.cpu`。
+
+### 副本数没生效
+
+v1 字段是 `replicas`，v2 是 `replicaCount`。写在 v2 的 `values.yaml` 里会被保留键检查以外的字段忽略——不报错，但也不生效。
+
+### 内存上限没生效
+
+v2 中 `resources.limits.memory` 是独立字段。只写 `resources.requests.memory` 时，上限由平台按 2 倍推算，不是「等于请求值」。
+
+## 相关文档
+
+- [旧版部署说明（v1）](./deploy-legacy.mdx)
+- [应用清单与 values 参考](../deploy/app-spec-and-values.mdx)
+- [错误码总表](../ops/troubleshooting-index.mdx)

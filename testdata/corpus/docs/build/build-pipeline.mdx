@@ -1,0 +1,117 @@
+---
+title: 构建流水线
+owner: platform-build
+platform_version: v2.3
+tags: [build, pipeline, registry]
+updated: 2026-11-08
+---
+
+import { Callout } from '@paas/docs-ui';
+
+# 构建流水线
+
+平台提供两种构建方式，选择依据是「你的仓库里有没有 Dockerfile」。
+
+| 方式 | 触发条件 | 说明 |
+|---|---|---|
+| 自动识别 | 仓库根目录或 `/build` 下有 `Dockerfile` | 平台直接构建，缓存命中率高 |
+| 模板构建 | 无 `Dockerfile` 且语言在支持列表内 | 使用平台构建模板，见 `pipeline/build-template.yaml` |
+
+支持的语言模板：`java-maven`、`java-gradle`、`node`、`python`、`go`、`static`。
+
+## 1. 阶段划分
+
+```mermaid
+flowchart LR
+    A[pull source] --> B[restore cache]
+    B --> C[build]
+    C --> D[push to registry]
+    D --> E[scan]
+    E --> F[sign + digest]
+    F --> G[deploy]
+```
+
+构建与扫描是两个独立阶段。构建成功不代表可部署——扫描结论是部署的前置条件。
+
+## 2. 依赖拉取与私有 registry
+
+平台从内部 registry 拉取基础镜像与依赖。若项目依赖了外部 registry 的私有包，需要显式声明凭证：
+
+```yaml
+# app.yaml
+build:
+  registryAuth:
+    - name: internal-npm          # 平台预置凭证名
+      registry: registry.internal.example
+```
+
+凭证由租户管理员在控制台登记，不写在仓库里。租户侧只能引用**凭证名**，不能读取凭证内容。
+
+### `ERR_BUILD_1042`：依赖拉取失败
+
+代表构建阶段无法拉取某个依赖。构建日志中一定有一行包含 `401 Unauthorized` 或 `403 Forbidden` 或 `not found`。
+
+| 子原因 | 日志特征 | 处理 |
+|---|---|---|
+| 凭证未登记 | `401 Unauthorized` | 控制台登记凭证，然后在 `build.registryAuth` 引用 |
+| 凭证过期 | `403 Forbidden` + `token expired` | 更新凭证 |
+| 包名写错 | `404 not found` | 核对包名与仓库地址 |
+| 基础镜像不存在 | `manifest unknown` | 确认基础镜像 tag 存在于内部 registry 镜像代理缓存 |
+| 网络策略阻断 | `i/o timeout` / `no such host` | 出站被 `network.egress.allow` 阻断，见 [出站白名单](../network/egress-allowlist.mdx) |
+
+<Callout type="warning">
+外部依赖建议先同步到内部 registry 的镜像代理。直接依赖公网地址的构建会因网络策略偶发失败，而且失败是**非确定性**的——同一个 commit 重跑有时成功，这种问题排查成本极高。
+</Callout>
+
+## 3. 缓存
+
+| 缓存类型 | 键 | 命中影响 |
+|---|---|---|
+| 依赖缓存 | 锁文件哈希（`package-lock.json` / `go.sum` / `pom.xml`） | 命中可省大部分构建时间 |
+| 层缓存 | Dockerfile 指令序列 + 文件内容哈希 | 命中时跳过未变层 |
+
+锁文件变更会失效依赖缓存。频繁变更依赖会显著拉长构建时间，这是正常的。
+
+## 4. 镜像与标签
+
+平台生成的镜像标签规则：
+
+```text
+<registry>/<tenant>/<app>:<branch>-<short_sha>-<build_no>
+```
+
+- 不使用 `latest` 作为部署依据，部署一律按**镜像摘要**（`sha256:...`）固定；
+- 同一 commit 重复构建会得到不同的 `build_no`，但业务内容相同；
+- 保留策略：最近 30 个构建 + 最近 90 天。
+
+## 5. 构建资源
+
+| 语言模板 | CPU | 内存 | 默认超时 |
+|---|---|---|---|
+| `node` | 2 | 4 GiB | 15 分钟 |
+| `python` | 2 | 4 GiB | 15 分钟 |
+| `go` | 2 | 4 GiB | 15 分钟 |
+| `java-maven` / `java-gradle` | 4 | 8 GiB | 30 分钟 |
+| `static` | 1 | 2 GiB | 10 分钟 |
+
+超时后构建被终止，状态为 `timeout`，不计入 `ERR_BUILD_1042`。大单体 Java 项目建议拆模块，或使用增量编译。
+
+## 6. 常见问题
+
+### 本地能构建，平台上失败
+
+按以下顺序排查：平台构建使用 Linux/amd64；本地若有 `node_modules`、`.venv` 等目录被误提交，会污染缓存；`.env` 文件不入库（在路径黑名单内），依赖它的构建步骤必然失败。
+
+### 构建成功但部署报错
+
+转到 [应用清单与 values 参考](../deploy/app-spec-and-values.mdx)，大概率是清单字段问题（`ERR_DEPLOY_3105`）。
+
+### 构建时间突然翻倍
+
+先看缓存命中率。锁文件变更、Dockerfile 中前置指令变动、基础镜像更新都会导致层缓存整体失效。
+
+## 相关文档
+
+- [安全扫描门禁](../scan/security-scan-gate.mdx)
+- [应用清单与 values 参考](../deploy/app-spec-and-values.mdx)
+- [错误码总表](../ops/troubleshooting-index.mdx)

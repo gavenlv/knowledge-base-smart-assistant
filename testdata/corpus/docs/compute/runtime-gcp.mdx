@@ -1,0 +1,68 @@
+---
+title: GCP 运行平台
+owner: platform-runtime
+platform_version: v2.3
+tags: [compute, gcp]
+updated: 2026-09-12
+---
+
+import { Callout } from '@paas/docs-ui';
+
+# GCP 运行平台
+
+`runtime.provider: gcp` 时，平台把服务部署到 GKE 托管集群。租户不接触节点，只声明资源与服务形态。
+
+## 配置
+
+```yaml
+runtime:
+  provider: gcp
+  region: asia-east1
+  # 可选：指定可用区，默认为区域内的自动分布
+  zone: asia-east1-b
+```
+
+支持的区域：`asia-east1`、`asia-northeast1`、`europe-west1`、`us-central1`。
+跨区域的镜像拉取会产生额外延迟与出网费用，构建与运行应保持在同区域。
+
+## 身份与权限
+
+服务运行时通过 Workload Identity 获得 GCP 资源访问权限，**不需要**在镜像里放服务账号密钥文件。
+
+| 场景 | 做法 |
+|---|---|
+| 访问 GCS | 在控制台为服务绑定一个服务账号，声明 `storage.objectViewer` 等最小权限 |
+| 访问 BigQuery | 同上，绑定 `bigquery.dataViewer` |
+| 访问同租户的其他服务 | 走平台内网域名，不需要额外授权 |
+
+<Callout type="warning">
+不要把服务账号密钥文件打进镜像。密钥不会随着轮换自动更新，且一旦进入镜像层就无法从仓库中彻底删除。
+平台的密钥扫描会在构建阶段拦截明显的凭证文件并阻断构建。
+</Callout>
+
+## 资源与扩缩容
+
+- CPU 请求请以 `500m` 为粒度，低于该粒度仍按 `500m` 计费；
+- 内存请求与限制的比值建议 ≤ 1.5，超过后节点超卖容易触发驱逐；
+- 自动扩缩容由平台按 CPU 与内存利用率触发，默认目标利用率 65%；
+- 单服务实例数上限默认 20，超过需要提额。
+
+## 出站访问
+
+默认只允许访问：平台内部服务、公共 HTTPS（经 NAT 出口）。
+访问其他内网地址需要在 `network.egress.allow` 中登记，未登记的目标会返回 `ERR_NET_4150`。
+
+## 已知限制
+
+| 限制 | 说明 |
+|---|---|
+| 不支持特权容器 | 需要内核能力（如挂载 FUSE、修改 sysctl）时应改用 IVM 运行平台 |
+| 不支持 hostPath | 需要宿主机目录的场景改用 IVM |
+| 单次部署最大镜像体积 | 5 GiB |
+| 不支持 IPv6 入站 | 入站统一走 IPv4 |
+
+## 相关文档
+
+- [快速开始](../onboarding/quickstart.mdx)
+- [出站访问与允许清单](../network/egress-allowlist.mdx)
+- [发布策略](../deploy/release-strategy.mdx)

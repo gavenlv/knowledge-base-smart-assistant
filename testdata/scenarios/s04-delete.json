@@ -1,0 +1,33 @@
+{
+  "id": "s04-delete",
+  "title": "真删除：写 tombstone，不静默消失",
+  "description": "仓库删除一份草稿文档。验证：该路径写入 tombstone，检索时命中 tombstone 应回答「文档已删除」并给出删除时间，而不是返回空结果或继续返回旧内容。",
+  "from": { "commit": "m0n1o2p", "syncedAt": "2026-11-24T02:00:00+08:00" },
+  "to": { "commit": "q3r4s5t", "syncedAt": "2026-11-25T02:00:00+08:00" },
+  "source": "github:paas/docs",
+  "changes": [
+    {
+      "status": "D",
+      "path": "corpus/docs/archive/ingress-v0-beta.md",
+      "oldPath": null,
+      "normalizedHashChanged": true,
+      "note": "文件被删除（不是改名——git diff -M 未匹配到任何相似目标）。"
+    }
+  ],
+  "expected": {
+    "fileStates": { "corpus/docs/archive/ingress-v0-beta.md": "deleted" },
+    "tombstones": 1,
+    "chunksRemoved": ">=1",
+    "embeddingCalls": 0,
+    "answerBehavior": {
+      "whenQuestionTargets": "corpus/docs/archive/ingress-v0-beta.md",
+      "mustSay": "文档已删除",
+      "mustInclude": ["deleted_at"],
+      "mustNotHallucinate": true
+    },
+    "mustNotHappen": [
+      "不得静默返回空结果（用户无法区分「不存在」与「检索失败」）",
+      "不得用其他文档内容替代被删除文档作答"
+    ]
+  }
+}

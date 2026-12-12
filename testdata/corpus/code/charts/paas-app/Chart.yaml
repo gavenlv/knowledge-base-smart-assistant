@@ -1,0 +1,20 @@
+apiVersion: v2
+name: paas-app
+description: 平台内部通用应用 Chart，由平台注入镜像与租户标签，租户仅覆盖容器细节
+type: application
+version: 2.3.4
+appVersion: "2.3"
+kubeVersion: ">=1.26.0-0"
+keywords:
+  - paas
+  - internal
+home: https://docs.internal.example/paas/charts/paas-app
+sources:
+  - https://github.internal.example/paas/charts
+maintainers:
+  - name: platform-deploy
+    email: platform-deploy@internal.example
+annotations:
+  paas.io/reserved-keys: "image.repository,image.digest,image.tag,podAnnotations,nodeSelector,tolerations"
+  paas.io/config-schema: values.schema.json
+  paas.io/min-platform-version: "2.2"

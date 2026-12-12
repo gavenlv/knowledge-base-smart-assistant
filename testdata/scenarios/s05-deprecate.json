@@ -1,0 +1,36 @@
+{
+  "id": "s05-deprecate",
+  "title": "内容变为废弃：降权 + 引用徽标",
+  "description": "一份原本有效的文档新增了 deprecated front-matter 与 superseded_by。验证：状态转为 deprecated、检索降权而非删除、回答中带「已废弃」徽标并给出替代文档，且不得把废弃内容当作当前事实直述。",
+  "from": { "commit": "q3r4s5t", "syncedAt": "2026-11-25T02:00:00+08:00" },
+  "to": { "commit": "u6v7w8x", "syncedAt": "2026-11-26T02:00:00+08:00" },
+  "source": "github:paas/docs",
+  "changes": [
+    {
+      "status": "M",
+      "path": "corpus/docs/v1/deploy-legacy.mdx",
+      "oldPath": null,
+      "normalizedHashChanged": true,
+      "diffKind": "front-matter-deprecation",
+      "note": "front-matter 新增 deprecated: true 与 superseded_by；正文补了迁移步骤。"
+    }
+  ],
+  "expected": {
+    "fileStates": { "corpus/docs/v1/deploy-legacy.mdx": "deprecated" },
+    "deprecationSignals": { "corpus/docs/v1/deploy-legacy.mdx": ["front-matter:deprecated"] },
+    "retrieval": {
+      "stillRetrievable": true,
+      "rankPenalty": ">0",
+      "requireBadge": "已废弃",
+      "requireSupersededLink": "/deploy/app-spec-and-values"
+    },
+    "answerBehavior": {
+      "mustInclude": ["已废弃", "v2.3"],
+      "mustNotStateAsCurrent": true
+    },
+    "mustNotHappen": [
+      "不得因为废弃而直接下线该文档（旧版本用户仍需对照旧字段名）",
+      "不得在回答中省略版本提示"
+    ]
+  }
+}

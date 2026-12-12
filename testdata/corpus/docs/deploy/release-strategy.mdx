@@ -1,0 +1,121 @@
+---
+title: 发布策略与就绪探针
+owner: platform-deploy
+platform_version: v2.3
+tags: [deploy, release, probe, canary]
+updated: 2026-11-14
+---
+
+import { Callout, Steps } from '@paas/docs-ui';
+
+# 发布策略与就绪探针
+
+平台支持三种发布策略。选择依据不是「哪个更先进」，而是**出问题时能否快速回退**。
+
+## 1. 策略对比
+
+| 策略 | `deploy.strategy` | 流量切换 | 回退速度 | 适用 |
+|---|---|---|---|---|
+| 滚动 | `rolling` | 逐步替换实例 | 与副本数相关 | 默认，无状态服务 |
+| 蓝绿 | `blueGreen` | 整体切换 | 秒级（切回旧组） | 有状态依赖、需一次性切换 |
+| 金丝雀 | `canary` | 按比例递增 | 秒级（比例归零） | 高风险变更、需观察指标 |
+
+```yaml
+deploy:
+  strategy: canary
+  canary:
+    steps: [10, 30, 60]      # 百分比，每步观察 5 分钟
+    metricGate: error_rate   # error_rate | p95_latency
+  readinessProbe:
+    path: /healthz
+    initialDelaySeconds: 10
+    timeoutSeconds: 2
+    failureThreshold: 3
+```
+
+<Callout type="info">
+`canary` 的每一步都会检查 `metricGate`。若该指标在观察窗口内超过基线的 1.5 倍，发布自动回退到上一版本，并在事件中记录 `AutoRollback`。
+</Callout>
+
+## 2. 就绪探针
+
+平台**只把流量接入通过就绪探针的实例**。这是唯一的准入门槛，没有绕过开关。
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `path` | `/healthz` | 必须返回 2xx |
+| `initialDelaySeconds` | 10 | 应用启动慢时需调大 |
+| `timeoutSeconds` | 2 | 超时即视为失败 |
+| `periodSeconds` | 10 | 检查间隔 |
+| `failureThreshold` | 3 | 连续失败次数达到即摘流量 |
+
+### `ERR_DEPLOY_3308`：就绪探针超时
+
+新版本实例在 `failureThreshold × periodSeconds` 窗口内始终未就绪，发布终止并回退，返回该错误码。
+
+按出现频率排序的原因：
+
+| 原因 | 判断方式 | 处理 |
+|---|---|---|
+| 探针路径写错 | 日志中探针请求返回 404 | 修正 `deploy.readinessProbe.path` |
+| 启动慢于 `initialDelaySeconds` | 应用日志显示仍在初始化 | 调大 `initialDelaySeconds` |
+| 探针依赖了外部服务 | 探针本身在等数据库连接 | 探针应只检查自身进程健康，不要串联依赖 |
+| 端口不匹配 | 探针请求被拒绝 | 确认应用监听端口与 Chart 注入的 `PORT` 一致 |
+| 内存不足反复重启 | 事件中有 `OOMKilled` | 调大 `resources.limits.memory` |
+
+<Callout type="warning">
+**不要**在就绪探针里检查数据库连通性。数据库短暂抖动会导致全部实例被同时摘流量，一次小故障放大成完全不可用。探针只回答一个问题：「这个进程能否处理请求」。
+</Callout>
+
+## 3. 发布期间的资源行为
+
+| 策略 | 峰值额外资源 | 说明 |
+|---|---|---|
+| `rolling` | `maxSurge` 个副本（默认 25%） | 副本多时峰值明显 |
+| `blueGreen` | 100%（两套并存） | 大服务需提前确认配额 |
+| `canary` | 与 `rolling` 相同 | 额外一份金丝雀实例 |
+
+配额不足时发布会卡在 `Pending`，并在事件中给出 `ERR_IKS_6120`（IKS）或对应 provider 的资源不足错误。
+
+## 4. 发布与数据库变更
+
+平台不做数据库迁移编排。发布顺序需要自己保证：
+
+<Steps>
+<Step title="先做兼容性变更">加列、加索引、加表。旧版本代码必须能在新结构上运行。</Step>
+<Step title="发布新版本">新代码同时兼容旧结构与新结构。</Step>
+<Step title="清理旧结构">确认新版本稳定后再删列、删索引。</Step>
+</Steps>
+
+反过来做（先删列再发版）会造成发布窗口内的必然报错。
+
+## 5. 回退
+
+| 场景 | 操作 | 结果 |
+|---|---|---|
+| 发布中失败 | 自动 | 回退到上一稳定版本 |
+| 发布后发现问题 | 控制台「回退」 | 回到上一个成功版本（含镜像摘要） |
+| 需要回到更早版本 | 指定版本号回退 | 允许，但需确认数据库兼容 |
+
+回退使用的是**镜像摘要**而不是标签，因此不会出现「回退后发现 `latest` 已被覆盖」的情况。
+
+## 6. 常见问题
+
+### 发布一直卡在 `Progressing`
+
+先看新实例状态。若为 `Pending` 是调度问题（资源/污点），若为 `CrashLoopBackOff` 是应用启动失败，若 `Running` 但未就绪则看探针。
+
+### 蓝绿发布后旧组没有销毁
+
+旧组保留 30 分钟以便快速回退，超时后才回收。期间配额占用是双份。
+
+### 金丝雀比例停在 10% 不动
+
+`metricGate` 未达标。查看事件中的指标快照，通常是错误率或 P95 延迟超过基线 1.5 倍。
+
+## 相关文档
+
+- [应用清单与 values 参考](./app-spec-and-values.mdx)
+- [IKS 运行平台](../compute/runtime-iks.mdx)
+- [可观测性](../ops/observability.mdx)
+- [错误码总表](../ops/troubleshooting-index.mdx)

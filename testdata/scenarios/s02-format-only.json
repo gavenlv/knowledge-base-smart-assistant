@@ -1,0 +1,29 @@
+{
+  "id": "s02-format-only",
+  "title": "仅格式化变更：不应触发重建",
+  "description": "两次同步之间，文件只改了行尾与空行，正文语义未变。验证：规范化哈希判定「无变化」，不调嵌入、不重生成摘要、chunk id 与更新时间不变。",
+  "from": { "commit": "e4f5g6h", "syncedAt": "2026-11-22T02:00:00+08:00" },
+  "to": { "commit": "i7j8k9l", "syncedAt": "2026-11-23T02:00:00+08:00" },
+  "source": "github:paas/docs",
+  "changes": [
+    {
+      "status": "M",
+      "path": "corpus/docs/deploy/release-strategy.mdx",
+      "oldPath": null,
+      "normalizedHashChanged": false,
+      "diffKind": "format-only",
+      "note": "CRLF → LF、行尾空格删除、连续空行折叠。规范化后 sha256 相同。"
+    }
+  ],
+  "expected": {
+    "fileStates": { "corpus/docs/deploy/release-strategy.mdx": "unchanged" },
+    "embeddingCalls": 0,
+    "summaryGenerated": 0,
+    "chunkIdsStable": true,
+    "chunksUpdated": 0,
+    "mustNotHappen": [
+      "不得产生新的 chunk 版本",
+      "不得更新 chunks.updated_at（否则增量判定失效，成本与索引抖动不可控）"
+    ]
+  }
+}

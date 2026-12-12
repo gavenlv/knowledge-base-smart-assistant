@@ -1,0 +1,103 @@
+<mxfile host="app.diagrams.net" version="24.7.17" type="device">
+  <diagram id="paas-topology-v2" name="部署链路 v2.3">
+    <mxGraphModel dx="1400" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1400" pageHeight="900" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="lane-tenant" value="租户侧" style="swimlane;startSize=24;fillColor=#F7F9FC;strokeColor=#B9C6D8;" vertex="1" parent="1">
+          <mxGeometry x="40" y="60" width="280" height="640" as="geometry" />
+        </mxCell>
+        <mxCell id="lane-control" value="控制面" style="swimlane;startSize=24;fillColor=#F7F9FC;strokeColor=#B9C6D8;" vertex="1" parent="1">
+          <mxGeometry x="340" y="60" width="300" height="640" as="geometry" />
+        </mxCell>
+        <mxCell id="lane-build" value="构建面" style="swimlane;startSize=24;fillColor=#F7F9FC;strokeColor=#B9C6D8;" vertex="1" parent="1">
+          <mxGeometry x="660" y="60" width="300" height="640" as="geometry" />
+        </mxCell>
+        <mxCell id="lane-run" value="运行面" style="swimlane;startSize=24;fillColor=#F7F9FC;strokeColor=#B9C6D8;" vertex="1" parent="1">
+          <mxGeometry x="980" y="60" width="300" height="640" as="geometry" />
+        </mxCell>
+        <mxCell id="repo" value="代码仓库&#10;app.yaml · values.yaml" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#5B7BA6;" vertex="1" parent="lane-tenant">
+          <mxGeometry x="40" y="60" width="200" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="sso" value="SSO / IdP&#10;ERR_AUTH_1003" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#5B7BA6;" vertex="1" parent="lane-tenant">
+          <mxGeometry x="40" y="180" width="200" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="tenant-svc" value="租户服务&#10;&lt;subdomain&gt;.app.xxx" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#5B7BA6;" vertex="1" parent="lane-tenant">
+          <mxGeometry x="40" y="480" width="200" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="api" value="API Server" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#5B7BA6;" vertex="1" parent="lane-control">
+          <mxGeometry x="50" y="60" width="200" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="validator" value="清单校验器&#10;ERR_DEPLOY_3105" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#5B7BA6;" vertex="1" parent="lane-control">
+          <mxGeometry x="50" y="150" width="200" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="quota" value="配额服务&#10;ERR_PG_5012" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#5B7BA6;" vertex="1" parent="lane-control">
+          <mxGeometry x="50" y="250" width="200" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="scheduler" value="调度器&#10;ERR_IKS_6120 / ERR_IVM_6201" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#5B7BA6;" vertex="1" parent="lane-control">
+          <mxGeometry x="50" y="350" width="200" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="builder" value="构建执行器&#10;ERR_BUILD_1042" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#5B7BA6;" vertex="1" parent="lane-build">
+          <mxGeometry x="50" y="60" width="200" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="registry" value="镜像 registry&#10;摘要固定 sha256:*" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=12;fillColor=#FFFFFF;strokeColor=#5B7BA6;" vertex="1" parent="lane-build">
+          <mxGeometry x="70" y="180" width="160" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="scanner" value="扫描器&#10;ERR_SCAN_2207" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#5B7BA6;" vertex="1" parent="lane-build">
+          <mxGeometry x="50" y="320" width="200" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="readiness" value="就绪门&#10;ERR_DEPLOY_3308" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#5B7BA6;" vertex="1" parent="lane-run">
+          <mxGeometry x="50" y="60" width="200" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="cluster" value="托管集群&#10;IKS / GKE / EKS / AKS" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#5B7BA6;" vertex="1" parent="lane-run">
+          <mxGeometry x="50" y="170" width="200" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="ivm" value="IVM 虚机池" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#5B7BA6;" vertex="1" parent="lane-run">
+          <mxGeometry x="50" y="260" width="200" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="ingress" value="平台 Ingress&#10;ERR_NET_4021" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EEF4FB;strokeColor=#3E6A9E;" vertex="1" parent="lane-run">
+          <mxGeometry x="50" y="360" width="200" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="egress" value="出站网关&#10;ERR_NET_4150" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EEF4FB;strokeColor=#3E6A9E;" vertex="1" parent="lane-run">
+          <mxGeometry x="50" y="460" width="200" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="e1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B7BA6;endArrow=block;" edge="1" parent="1" source="repo" target="api">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e2" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B7BA6;endArrow=block;" edge="1" parent="1" source="api" target="validator">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e3" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B7BA6;endArrow=block;" edge="1" parent="1" source="validator" target="builder">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e4" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B7BA6;endArrow=block;" edge="1" parent="1" source="builder" target="registry">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e5" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B7BA6;endArrow=block;" edge="1" parent="1" source="registry" target="scanner">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e6" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B7BA6;endArrow=block;" edge="1" parent="1" source="scanner" target="scheduler">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e7" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B7BA6;endArrow=block;" edge="1" parent="1" source="scheduler" target="cluster">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e8" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B7BA6;endArrow=block;" edge="1" parent="1" source="cluster" target="readiness">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e9" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B7BA6;endArrow=block;" edge="1" parent="1" source="readiness" target="ingress">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e10" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B7BA6;endArrow=block;dashed=1;" edge="1" parent="1" source="ingress" target="tenant-svc">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e11" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B7BA6;endArrow=block;dashed=1;" edge="1" parent="1" source="tenant-svc" target="egress">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="legend" value="实线＝部署链路；虚线＝流量链路。每个组件旁标注该组件失败时返回的错误码。源码即本图，禁止另存为图片后手工修改。" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=left;" vertex="1" parent="1">
+          <mxGeometry x="40" y="730" width="900" height="40" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

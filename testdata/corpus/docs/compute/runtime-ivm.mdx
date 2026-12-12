@@ -1,0 +1,86 @@
+---
+title: IVM 运行平台
+owner: platform-runtime
+platform_version: v2.3
+tags: [compute, ivm, vm]
+updated: 2026-11-02
+---
+
+import { Callout } from '@paas/docs-ui';
+
+# IVM 运行平台
+
+`runtime.provider: ivm` 时，服务运行在 **IVM**（内部 VM 虚拟化平台）的虚机上。
+平台在虚机内预置 Agent，负责拉取镜像、启动进程、探活与日志采集。
+
+## 什么时候用 IVM
+
+IVM 是容器化运行平台的补充，不是替代。以下情况应选 IVM：
+
+- 需要**特权能力**：修改内核参数（`sysctl`）、挂载 FUSE、加载内核模块；
+- 需要**宿主机目录**或**固定 IP**；
+- 需要**UDP 入站**（容器平台只支持 TCP/HTTP 入站）；
+- 单机常驻型服务、定时批处理，且不需要弹性伸缩；
+- 现有系统是传统部署形态，短期无法容器化。
+
+其余场景请优先选 IKS 或公有云托管集群——IVM 没有自动扩缩容，运维成本更高。
+
+## 配置
+
+```yaml
+runtime:
+  provider: ivm
+  region: cn-north-1
+  instanceType: ivm.medium      # ivm.small | ivm.medium | ivm.large
+  imageTemplate: ubuntu-2204-base
+  replicas: 2                   # 必填，IVM 不自动扩缩容
+```
+
+| 规格 | vCPU | 内存 | 适用 |
+|---|---|---|---|
+| `ivm.small` | 2 | 4 GiB | 轻量 Agent、定时任务 |
+| `ivm.medium` | 4 | 16 GiB | 常规常驻服务 |
+| `ivm.large` | 8 | 32 GiB | 内存密集型、带本地缓存的中间件 |
+
+## 镜像模板
+
+`imageTemplate` 只能从平台维护的模板清单中选择。当前可用：
+
+`ubuntu-2204-base`、`ubuntu-2204-jdk21`、`rocky9-base`、`rocky9-gpu`。
+
+模板不可用时返回 `ERR_IVM_6201`。常见原因有两种：
+
+1. 模板名拼写错误或已下线（旧模板随基础镜像 EOL 下线）；
+2. 所需能力（如 GPU 驱动）只在特定模板中提供，用错模板后进程启动即失败。
+
+处理方式：在控制台「运行平台 → IVM 模板」查看当前可用清单，换成清单内的模板。
+若确实需要新的基础镜像，提工单申请，平台团队评估后加入模板清单——**不接受租户自带镜像模板**。
+
+## 生命周期
+
+- 发布采用「替换式」：新虚机就绪并探活通过后，才把流量切过去并销毁旧虚机；
+- 每台虚机有一个固定内网 IP，重启不变，重建会变；
+- 优雅下线窗口 60 秒（比容器平台长，因为 VM 关机更慢）；
+- 虚机不提供自动修复：进程退出后 Agent 会重启进程，但连续 5 次失败后停止并告警。
+
+## 资源与计费
+
+IVM 按「虚机小时数」计费，不按实际 CPU 使用率。因此 **`replicas` 一旦写大就会持续产生成本**，缩容后立即停止计费。
+
+建议：批处理类服务在非工作时段把 `replicas` 调为 0，由外部调度器在需要时拉起。
+
+## 已知限制
+
+| 限制 | 说明 |
+|---|---|
+| 无自动扩缩容 | 必须显式声明 `replicas` |
+| 无滚动更新 | 采用替换式发布，切换瞬间有秒级抖动 |
+| 冷启动慢 | 新虚机从创建到可服务通常 40–90 秒 |
+| 单环境虚机数上限 | 默认 10 |
+| 不支持 sidecar | 一个虚机只跑一个主进程 |
+
+## 相关文档
+
+- [IKS 运行平台](./runtime-iks.mdx)
+- [发布策略](../deploy/release-strategy.mdx)
+- [故障排查索引](../ops/troubleshooting-index.mdx)

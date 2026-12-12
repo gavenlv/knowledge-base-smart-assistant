@@ -1,0 +1,81 @@
+---
+title: IKS 运行平台
+owner: platform-runtime
+platform_version: v2.3
+tags: [compute, iks, kubernetes]
+updated: 2026-11-02
+---
+
+import { Callout } from '@paas/docs-ui';
+
+# IKS 运行平台
+
+`runtime.provider: iks` 时，服务运行在 **IKS**（内部 Kubernetes 服务）上。
+IKS 是内部默认运行平台，与公有云托管集群的能力基本对齐，差异在节点池与网络。
+
+## 配置
+
+```yaml
+runtime:
+  provider: iks
+  region: cn-north-1
+  nodePool: general          # general | memory | gpu
+  # 可选：把服务固定到特定节点池的污点容忍
+  tolerations:
+    - key: dedicated
+      value: memory
+      effect: NoSchedule
+```
+
+| 节点池 | 规格 | 说明 |
+|---|---|---|
+| `general` | 4C8G / 8C16G | 默认，通用计算 |
+| `memory` | 8C64G | 内存密集型，带 `dedicated=memory:NoSchedule` 污点 |
+| `gpu` | 8C64G + 1×GPU | 需在白名单中，且声明 `nvidia.com/gpu` 资源 |
+
+## 调度失败的判断
+
+服务长期处于 `Pending`，并伴随事件 `FailedScheduling`，通常返回 `ERR_IKS_6120`。
+三种典型原因，处理方式完全不同：
+
+| 原因 | 判断依据 | 处理 |
+|---|---|---|
+| 节点池资源不足 | 事件中出现 `Insufficient cpu` 或 `Insufficient memory` | 降低 `resources.requests`，或申请扩容节点池 |
+| 污点不匹配 | 事件中出现 `had untolerated taint` | 补 `tolerations`，或改用 `general` 节点池 |
+| 亲和性无法满足 | 事件中出现 `node(s) didn't match node affinity` | 检查是否误用了不存在的节点标签 |
+
+<Callout type="warning">
+不要把 `resources.requests.cpu` 写成一个很小的值来「挤进」节点。请求值决定调度权重，长期低估会导致节点严重超卖，表现为服务随机变慢、探针偶发超时，而监控上看不出明确的资源瓶颈。
+</Callout>
+
+## DaemonSet 与集群级能力
+
+IKS 支持 DaemonSet，但**需要 maintainer 角色**且在申请中说明用途。
+平台会检查 DaemonSet 是否声明了资源限制——未声明的 DaemonSet 会被拒绝准入，因为它可能拖垮整个节点。
+
+## 网络
+
+- 同环境内服务通过 `<service>` 短域名互相访问；
+- 跨环境访问必须显式登记，默认不通；
+- 出站访问受 `network.egress.allow` 控制，未登记返回 `ERR_NET_4150`；
+- 入站统一经平台 Ingress，子域名规则见 [网络与子域名](../network/ingress-and-subdomain.mdx)。
+
+## 存储
+
+平台提供 `paas-ssd`（默认）与 `paas-hdd` 两种存储类，均为 ReadWriteOnce。
+需要多副本共享读写时，请使用对象存储或 PG Maker，不要尝试用 `ReadWriteMany`——IKS 不提供该能力，声明后会一直 `Pending`。
+
+## 已知限制
+
+| 限制 | 说明 |
+|---|---|
+| 不提供集群管理员权限 | 不能创建 CRD、ClusterRole、Namespace |
+| 不支持特权容器 | 改 IVM |
+| 单服务副本上限 | 20（默认配额） |
+| GPU 需白名单 | 申请时说明模型与显存需求 |
+
+## 相关文档
+
+- [IVM 运行平台](./runtime-ivm.mdx)
+- [资源与扩缩容](../deploy/release-strategy.mdx)
+- [可观测性](../ops/observability.mdx)

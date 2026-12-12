@@ -1,0 +1,98 @@
+---
+title: 出站访问与允许清单
+owner: platform-network
+platform_version: v2.3
+tags: [network, egress]
+updated: 2026-10-08
+---
+
+import { Callout } from '@paas/docs-ui';
+
+# 出站访问与允许清单
+
+平台默认拒绝所有出站访问，只放行两类目标：平台内部服务、公共 HTTPS。
+访问其他地址必须在 `network.egress.allow` 中登记，未登记的目标在运行时被拒绝，并返回 `ERR_NET_4150`。
+
+## 配置
+
+```yaml
+network:
+  egress:
+    allow:
+      - redis.internal.example          # 域名
+      - 10.42.0.0/16                    # CIDR
+      - "*.data.internal.example"       # 通配子域
+```
+
+三类条目：
+
+| 形式 | 匹配方式 | 注意 |
+|---|---|---|
+| 域名 | 精确匹配 | 必须与 DNS 解析结果一致；解析到多个 IP 时全部放行 |
+| 通配子域 | 只匹配一级子域 | `*.a.example` 不匹配 `x.y.a.example` |
+| CIDR | 网段匹配 | 优先级高于域名，命中即放行 |
+
+## 为什么默认拒绝
+
+两个原因：防止服务被利用做内网横向探测；让出站依赖显式化，便于审计与故障定位。
+代价是每次新增依赖都要改配置——这是刻意的摩擦。
+
+## 典型场景
+
+### 连内网 Redis
+
+```yaml
+network:
+  egress:
+    allow:
+      - redis.internal.example
+```
+
+若 Redis 有主从，把两个地址都写上。只写主节点时，故障切换后从节点会因未登记被拒绝。
+
+### 连自建数据库
+
+用 CIDR 更稳妥，因为自建库的 IP 可能变化：
+
+```yaml
+network:
+  egress:
+    allow:
+      - 10.42.0.0/16
+```
+
+但 CIDR 范围要尽量小。整个 `/8` 的登记会被网络团队打回。
+
+### 调第三方 API
+
+公共 HTTPS 默认放行，不需要登记。只有访问**内网中的第三方代理**时才需要。
+
+## 常见问题
+
+### 加了允许清单还是不通
+
+按顺序检查：
+
+1. 配置是否随本次部署生效——改动 `network.egress.allow` 需要重新部署；
+2. 域名是否解析到了预期 IP：平台按**解析结果**放行，若 DNS 返回了你未登记的地址，仍会被拒；
+3. 通配符是否写错层级（`*.a.example` 不含 `a.example` 本身）；
+4. 是否用了 IP 直连但只登记了域名。
+
+### 运行时才报错，构建时正常
+
+预期行为。构建阶段在平台构建集群中执行，出站策略与运行环境不同。
+因此**不要用构建成功来推断运行时的网络可达性**。
+
+<Callout type="warning">
+`ERR_NET_4150` 是运行时网络策略拒绝，不是 DNS 解析失败。两者症状相似（连接超时），但处理方式完全不同：DNS 问题需要检查服务名或解析配置，策略问题需要改允许清单。
+</Callout>
+
+## 与私有知识的关系
+
+允许清单属于租户私有配置，不会进入全平台共享文档检索。不同租户的清单互相不可见。
+
+## 相关文档
+
+- [网络与子域名](./ingress-and-subdomain.mdx)
+- [IKS 运行平台](../compute/runtime-iks.mdx)
+- [故障排查索引](../ops/troubleshooting-index.mdx)

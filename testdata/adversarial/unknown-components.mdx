@@ -1,0 +1,53 @@
+---
+title: 运行平台能力矩阵（未映射组件样本）
+owner: platform-runtime
+platform_version: v2.3
+tags: [compute, matrix, fidelity]
+updated: 2026-11-22
+---
+
+import { DeployMatrix, RegionPicker, CostEstimator } from '@paas/docs-ui/experimental';
+
+# 运行平台能力矩阵
+
+本页用于评估各运行平台的差异。矩阵由组件渲染，不含静态表格——这意味着**组件无法解析时，本页将没有可用的关键参数**。
+
+<RegionPicker defaultValue="cn-north-1" providers={["iks", "ivm"]} />
+
+<DeployMatrix
+  rows={["自动扩缩", "特权容器", "DaemonSet", "GPU", "共享存储"]}
+  columns={["iks", "ivm", "gcp", "aws", "azure"]}
+  source="runtime-matrix-v2.json"
+/>
+
+## 差异摘要
+
+| 能力 | IKS | IVM |
+|---|---|---|
+| 自动扩缩 | 支持（HPA） | 不支持，需预分配 |
+| 特权容器 | 不支持 | 支持 |
+| DaemonSet | 需 maintainer 角色 | 不适用 |
+
+<CostEstimator
+  currency="CNY"
+  plans={["small", "medium", "large"]}
+  note="按 720 小时估算，不含存储与出站流量"
+/>
+
+## 规格对比
+
+<SpecCompareTable left="iks" right="ivm" metrics={["cpu", "memory", "disk"]} />
+
+## 迁移成本
+
+<MigrationCostChart from="ivm" to="iks" period="90d" />
+
+## 结论
+
+选择运行平台的三个判断点：是否需要特权容器、是否有独占虚机需求、是否需要集群内服务发现。
+三项都明确的场景，按矩阵直接选；都不明确的场景，默认 IKS。
+
+## 相关文档
+
+- [IKS 运行平台](../compute/runtime-iks.mdx)
+- [IVM 运行平台](../compute/runtime-ivm.mdx)

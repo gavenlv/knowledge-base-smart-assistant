@@ -1,0 +1,112 @@
+---
+title: 系统拓扑
+owner: platform-arch
+platform_version: v2.3
+tags: [ops, architecture, topology, diagram]
+updated: 2026-11-21
+---
+
+import { Callout } from '@paas/docs-ui';
+
+# 系统拓扑
+
+本文描述 `app.xxx` 从代码提交到流量接入的完整链路，以及每个环节的**权威来源**。
+架构图源码：`assets/topology-app-v2.drawio`（drawio 可直接编辑，不要在 PPT 里另存为图片后改动）。
+
+## 1. 分层
+
+| 层 | 组件 | 职责 |
+|---|---|---|
+| 入口 | 平台 Ingress（多区域） | TLS 终止、按子域名路由、限流 |
+| 控制面 | API Server、调度器、配额服务 | 接收部署意图，做校验与排队 |
+| 构建面 | 构建执行器、镜像 registry、扫描器 | 产出不可变镜像与扫描结论 |
+| 运行面 | `IKS` / `GKE` / `EKS` / `AKS` / `IVM` | 承载租户工作负载 |
+| 数据面 | `PG Maker`、对象存储 | 托管数据库与静态资源 |
+| 观测面 | 指标、日志、链路采集 | 统一采集与检索 |
+
+## 2. 部署链路
+
+```mermaid
+flowchart TB
+    subgraph 租户
+        R[代码仓库<br/>app.yaml + values.yaml]
+    end
+    subgraph 控制面
+        API[API Server]
+        VAL[清单校验器]
+        QUOTA[配额服务]
+    end
+    subgraph 构建面
+        B[构建执行器]
+        REG[(镜像 registry)]
+        SC[扫描器]
+    end
+    subgraph 运行面
+        K8S[托管集群<br/>IKS/GKE/EKS/AKS]
+        VM[IVM 虚机池]
+    end
+    subgraph 入口
+        ING[Ingress<br/>*.app.xxx]
+    end
+    R --> API --> VAL --> QUOTA --> B --> REG --> SC --> K8S & VM --> ING
+```
+
+关键点：**扫描发生在 registry 之后、运行面之前**。因此运行面里的镜像一定是扫描过的摘要，这也是为什么部署记录里存的是 `sha256:` 而不是标签。
+
+## 3. 组件与错误域的对应
+
+| 组件 | 失败时的错误域 | 错误码 |
+|---|---|---|
+| 认证 / 组映射 | onboarding | `ERR_AUTH_1003` |
+| 构建执行器 | build | `ERR_BUILD_1042` |
+| 扫描器 | scan | `ERR_SCAN_2207` |
+| 清单校验器 | deploy | `ERR_DEPLOY_3105` |
+| 调度（IKS） | compute | `ERR_IKS_6120` |
+| 调度（IVM） | compute | `ERR_IVM_6201` |
+| 就绪门 | deploy | `ERR_DEPLOY_3308` |
+| Ingress | network | `ERR_NET_4021` |
+| 出站网关 | network | `ERR_NET_4150` |
+| 配额服务（PG） | data | `ERR_PG_5012` |
+
+这张表是排障的起点：知道哪个组件挂了，就知道该看哪份文档。
+
+## 4. 数据流与边界
+
+<Callout type="warning">
+运行面与数据面之间**不允许**租户自行打通网络。访问 PG Maker 必须经平台注入的连接串，出站访问外部域名必须登记 `network.egress.allow`。这不是限制而是隔离手段：否则跨租户的横向移动无法审计。
+</Callout>
+
+| 边界 | 允许 | 不允许 |
+|---|---|---|
+| 租户 → 平台 API | HTTPS | 直连数据库、直连集群 API |
+| 租户服务 → 租户服务（同环境） | 服务短域名 | 跨租户命名空间访问 |
+| 租户服务 → 公网 | 经白名单 | 任意出站 |
+| 平台 → 租户服务 | 探针、采集 | 读取租户文件系统 |
+
+## 5. 版本与演进
+
+| 版本 | 变更 |
+|---|---|
+| v2.0 | 统一 Ingress，子域名由平台分配 |
+| v2.1 | 引入镜像摘要固定部署 |
+| v2.2 | 扫描前置到部署门禁 |
+| v2.3 | 当前稳定版；金丝雀发布、扫描豁免到期机制 |
+| v2.4 | 预览版；多区域调度 |
+
+v1 的拓扑（租户自带 Ingress、按标签部署）已废弃，见 [旧版部署说明](../v1/deploy-legacy.mdx)。**不要**按 v1 的拓扑理解当前的网络路径。
+
+## 6. 常见误解
+
+| 误解 | 事实 |
+|---|---|
+| 「部署成功就是流量已接入」 | 还需就绪探针通过；未通过时实例存在但不接流量 |
+| 「回滚会重建镜像」 | 回滚只切换摘要，镜像不变 |
+| 「IVM 与 IKS 网络等价」 | IVM 无集群内 Service 概念，服务发现方式不同 |
+| 「扫描只有构建时一次」 | 每日重扫运行中的镜像 |
+
+## 相关文档
+
+- [错误码总表](./troubleshooting-index.mdx)
+- [IKS 运行平台](../compute/runtime-iks.mdx)
+- [IVM 运行平台](../compute/runtime-ivm.mdx)
+- [网络与子域名](../network/ingress-and-subdomain.mdx)

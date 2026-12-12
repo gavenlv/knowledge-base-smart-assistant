@@ -1,0 +1,87 @@
+{
+  "space": {
+    "key": "PAAS",
+    "name": "PaaS 平台",
+    "homepageId": "1000"
+  },
+  "exportedAt": "2026-11-22T02:15:00+08:00",
+  "note": "模拟 Confluence REST 响应（/wiki/rest/api/content?spaceKey=PAAS&expand=body.storage,version,ancestors）。body.storage.value 中保留 ac:structured-macro 宏，用于验证 HTML 宏剥离与保真度。",
+  "results": [
+    {
+      "id": "1000",
+      "type": "page",
+      "status": "current",
+      "title": "PaaS 平台空间首页",
+      "version": { "number": 12, "when": "2026-11-01T10:00:00+08:00", "by": { "displayName": "platform-docs" } },
+      "ancestors": [],
+      "labels": ["index"],
+      "body": {
+        "storage": {
+          "value": "<h1>PaaS 平台空间首页</h1><p>本空间收录平台各团队的补充说明、变更通告与临时方案。</p><ac:structured-macro ac:name=\"info\"><ac:rich-text-body><p>平台正式文档以文档仓库（GitHub）为准，本空间内容不保证与当前版本一致。</p></ac:rich-text-body></ac:structured-macro><p>子页面见下方。</p>"
+        }
+      }
+    },
+    {
+      "id": "1041",
+      "type": "page",
+      "status": "current",
+      "title": "变更通告：v2.3 发布",
+      "version": { "number": 3, "when": "2026-11-06T09:20:00+08:00", "by": { "displayName": "platform-release" } },
+      "ancestors": [{ "id": "1000", "title": "PaaS 平台空间首页" }],
+      "labels": ["release-notes", "v2.3"],
+      "body": {
+        "storage": {
+          "value": "<ac:structured-macro ac:name=\"info\"><ac:rich-text-body><p>v2.3 已全量发布，涉及构建缓存与扫描门禁。</p></ac:rich-text-body></ac:structured-macro><h2>主要变更</h2><ul><li>构建依赖缓存改为按锁文件哈希计算</li><li>扫描豁免必须填写到期日，最长 180 天</li><li><code>deploy.strategy</code> 新增 <code>canary</code></li></ul><h2>升级须知</h2><p>使用扫描豁免的服务请在 <strong>2027-01-31</strong> 前补填 <code>expiresAt</code>，否则豁免失效并重新阻断发布。</p><ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">yaml</ac:parameter><ac:plain-text-body><![CDATA[scan:\n  blockOn: critical\n  waivers:\n    - cve: CVE-2026-12345\n      reason: 仅构建期依赖\n      expiresAt: \"2027-03-31\"\n]]></ac:plain-text-body></ac:structured-macro><ac:structured-macro ac:name=\"jira\"><ac:parameter ac:name=\"key\">PAAS-4821</ac:parameter></ac:structured-macro>"
+        }
+      }
+    },
+    {
+      "id": "1088",
+      "type": "page",
+      "status": "current",
+      "title": "临时方案：IKS 节点池扩容排队时间长的绕行办法",
+      "version": { "number": 7, "when": "2026-10-18T16:40:00+08:00", "by": { "displayName": "platform-runtime" } },
+      "ancestors": [
+        { "id": "1000", "title": "PaaS 平台空间首页" },
+        { "id": "1041", "title": "变更通告：v2.3 发布" }
+      ],
+      "labels": ["workaround", "iks", "expires-2026-12-31"],
+      "body": {
+        "storage": {
+          "value": "<ac:structured-macro ac:name=\"warning\"><ac:rich-text-body><p>这是临时方案，有效期至 2026-12-31，之后节点池策略调整，本文作废。</p></ac:rich-text-body></ac:structured-macro><h2>现象</h2><p>IKS 节点池扩容申请后，服务持续 <code>Pending</code>，事件中出现 <code>Insufficient memory</code>，并返回 <code>ERR_IKS_6120</code>。</p><h2>绕行办法</h2><ol><li>把 <code>resources.requests.memory</code> 下调到实际工作集的 1.2 倍</li><li>若仍 Pending，把 <code>runtime.nodePool</code> 从 <code>memory</code> 改为 <code>general</code></li><li>确认不是污点问题：事件中出现 <code>untolerated taint</code> 时应补 <code>tolerations</code> 而不是降配</li></ol><h2>不适用</h2><p>内存密集型服务（工作集 &gt; 32GiB）不适用降配，请直接提扩容工单。</p>"
+        }
+      }
+    },
+    {
+      "id": "1102",
+      "type": "page",
+      "status": "current",
+      "title": "历史：租户自带 Ingress 配置说明（v0）",
+      "version": { "number": 21, "when": "2025-03-02T11:05:00+08:00", "by": { "displayName": "platform-network" } },
+      "ancestors": [{ "id": "1000", "title": "PaaS 平台空间首页" }],
+      "labels": ["legacy", "ingress"],
+      "body": {
+        "storage": {
+          "value": "<h1>历史：租户自带 Ingress 配置说明（v0）</h1><p>v0 时期租户自行申请证书与 Ingress 规则。该流程已下线，仅存档。</p><h2>申请步骤</h2><ol><li>提交域名申请</li><li>上传 PEM 与 KEY</li><li>等待人工审批</li></ol><ac:structured-macro ac:name=\"note\"><ac:rich-text-body><p>证书需人工续期，过期后整站不可用。</p></ac:rich-text-body></ac:structured-macro><p>当前版本的入站配置见文档仓库的网络章节（子域名由平台统一分配）。</p>"
+        }
+      }
+    },
+    {
+      "id": "1130",
+      "type": "page",
+      "status": "current",
+      "title": "PG Maker 连接数告警处理（值班手册）",
+      "version": { "number": 5, "when": "2026-11-09T20:10:00+08:00", "by": { "displayName": "platform-data" } },
+      "ancestors": [
+        { "id": "1000", "title": "PaaS 平台空间首页" },
+        { "id": "1088", "title": "临时方案：IKS 节点池扩容排队时间长的绕行办法" }
+      ],
+      "labels": ["oncall", "pg-maker"],
+      "body": {
+        "storage": {
+          "value": "<h2>触发条件</h2><p>实例连接数使用率 &gt; 90% 持续 5 分钟。</p><h2>处置顺序</h2><ol><li>确认应用使用的是连接池地址而非直连地址</li><li>核对 <code>副本数 × 每副本连接池大小 ≤ 最大连接数 × 0.8</code></li><li>若为迁移或临时排查占用，先释放直连会话</li><li>确认需要提配额时，走 PG Maker 配额申请，不要自行改 <code>plan</code> 规避中断</li></ol><ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">常见误判</ac:parameter><ac:rich-text-body><p><code>too many connections</code> 与数据库性能无关，不要先做慢查询分析。</p></ac:rich-text-body></ac:structured-macro>"
+        }
+      }
+    }
+  ]
+}

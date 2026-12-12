@@ -1,0 +1,65 @@
+# 平台构建模板（模板名：node）
+# 租户无 Dockerfile 且语言为 node 时使用。Java 见 java-maven / java-gradle，Python 见 python，Go 见 go。
+apiVersion: paas.internal.example/v1
+kind: BuildTemplate
+metadata:
+  name: node
+  labels:
+    paas.io/component: build
+    paas.io/language: node
+spec:
+  detection:
+    # 满足任一即命中
+    files:
+      - package.json
+      - package-lock.json
+      - pnpm-lock.yaml
+      - yarn.lock
+  image:
+    base: registry.internal.example/base/node:20-slim
+    workdir: /app
+  cache:
+    - key: deps
+      paths:
+        - node_modules
+        - ~/.npm
+      hashFiles:
+        - package-lock.json
+        - pnpm-lock.yaml
+  steps:
+    - name: install
+      run: |
+        if [ -f pnpm-lock.yaml ]; then corepack enable && pnpm install --frozen-lockfile
+        elif [ -f yarn.lock ]; then yarn install --frozen-lockfile
+        else npm ci
+        fi
+      timeout: 10m
+      # 依赖拉取失败统一映射到 ERR_BUILD_1042，日志中出现 401/403/manifest unknown 时优先怀疑凭证
+      onFailure: ERR_BUILD_1042
+    - name: build
+      run: |
+        if [ -f package.json ] && node -e "process.exit(require('./package.json').scripts.build?0:1)"; then npm run build; fi
+      timeout: 15m
+      onFailure: ERR_BUILD_1042
+    - name: prune
+      run: npm prune --omit=dev
+      timeout: 5m
+  resources:
+    requests:
+      cpu: "2"
+      memory: "4Gi"
+  runtime:
+    port: 8080
+    readinessPath: /healthz
+  registryAuth:
+    # 租户侧只能引用凭证名，不能读取凭证内容
+    refs:
+      - name: internal-npm
+        registry: registry.internal.example
+  scan:
+    # 构建产物进入扫描阶段；密钥与危险配置为硬阻断，不受 blockOn 影响
+    blockOn: critical
+    hardBlockRules:
+      - high-confidence-secret
+      - privileged-container
+      - root-user

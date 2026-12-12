@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://internal.example/paas/charts/paas-app/values.schema.json",
+  "title": "paas-app values",
+  "description": "平台 Chart 的值校验。字段为闭集：additionalProperties 一律为 false。v2 起 resources 采用 requests/limits 分层。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["image", "paas"],
+  "properties": {
+    "replicaCount": { "type": "integer", "minimum": 0, "maximum": 20, "default": 2 },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "digest"],
+      "properties": {
+        "repository": { "type": "string", "pattern": "^$|^[a-z0-9./-]+$" },
+        "digest": { "type": "string", "pattern": "^$|^sha256:[a-f0-9]{64}$" },
+        "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] }
+      }
+    },
+    "paas": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tenant": { "type": "string", "maxLength": 40 },
+        "project": { "type": "string", "maxLength": 40 },
+        "app": { "type": "string", "maxLength": 40 },
+        "environment": { "type": "string", "enum": ["dev", "staging", "prod"] }
+      }
+    },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "targetPort": { "type": "integer", "minimum": 1, "maximum": 65535 }
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "className": { "type": "string", "const": "paas-ingress" }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requests"],
+      "properties": {
+        "requests": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cpu": { "type": "string", "pattern": "^[0-9]+(m|\\.[0-9]+)?$" },
+            "memory": { "type": "string", "pattern": "^[0-9]+(Mi|Gi|M|G)$" }
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "memory": { "type": "string", "pattern": "^[0-9]+(Mi|Gi|M|G)$" }
+          }
+        }
+      }
+    },
+    "probes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "readiness": { "$ref": "#/$defs/probe" },
+        "liveness": { "$ref": "#/$defs/probe" }
+      }
+    },
+    "deploy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "strategy": { "type": "string", "enum": ["rolling", "blueGreen", "canary"] },
+        "canary": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "steps": {
+              "type": "array",
+              "items": { "type": "integer", "minimum": 1, "maximum": 100 },
+              "minItems": 1,
+              "maxItems": 5
+            },
+            "metricGate": { "type": "string", "enum": ["error_rate", "p95_latency"] }
+          }
+        },
+        "blueGreen": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "holdSeconds": { "type": "integer", "minimum": 0, "maximum": 7200 }
+          }
+        }
+      }
+    },
+    "env": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[A-Z_][A-Z0-9_]*$" },
+          "value": { "type": "string" },
+          "valueFrom": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "secretKeyRef": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "key"],
+                "properties": {
+                  "name": { "type": "string" },
+                  "key": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "oneOf": [
+          { "required": ["value"] },
+          { "required": ["valueFrom"] }
+        ]
+      }
+    },
+    "persistence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "size": { "type": "string" },
+        "storageClass": { "type": "string", "enum": ["paas-ssd", "paas-hdd"] }
+      }
+    },
+    "securityContext": { "type": "object" },
+    "egress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "type": "array",
+          "items": { "type": "string" },
+          "maxItems": 50
+        }
+      }
+    },
+    "scan": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "blockOn": { "type": "string", "enum": ["none", "high", "critical"] },
+        "waivers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["cve", "reason", "expiresAt"],
+            "properties": {
+              "cve": { "type": "string", "pattern": "^CVE-[0-9]{4}-[0-9]{4,}$" },
+              "reason": { "type": "string", "minLength": 10, "maxLength": 300 },
+              "expiresAt": { "type": "string", "format": "date" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "probe": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string", "pattern": "^/.*$" },
+        "initialDelaySeconds": { "type": "integer", "minimum": 0, "maximum": 300 },
+        "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 30 },
+        "periodSeconds": { "type": "integer", "minimum": 1, "maximum": 120 },
+        "failureThreshold": { "type": "integer", "minimum": 1, "maximum": 10 }
+      }
+    }
+  }
+}

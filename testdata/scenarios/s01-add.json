@@ -1,0 +1,28 @@
+{
+  "id": "s01-add",
+  "title": "新增文档：归档导入",
+  "description": "两次同步之间，仓库新增一篇存档文档。验证：新文件被完整摄取、生成文档卡片、chunk 入库，且错误码与内链抽取正常。",
+  "from": { "commit": "a1b2c3d", "syncedAt": "2026-11-21T02:00:00+08:00" },
+  "to": { "commit": "e4f5g6h", "syncedAt": "2026-11-22T02:00:00+08:00" },
+  "source": "github:paas/docs",
+  "changes": [
+    {
+      "status": "A",
+      "path": "corpus/docs/archive/ingress-v0.md",
+      "oldPath": null,
+      "normalizedHashChanged": true,
+      "note": "新增文件。路径含 archive/，应被判定为「路径信号废弃」，仍入库但检索降权。"
+    }
+  ],
+  "expected": {
+    "fileStates": { "corpus/docs/archive/ingress-v0.md": "indexed" },
+    "deprecationSignals": { "corpus/docs/archive/ingress-v0.md": ["path:archive", "no-replacement-link"] },
+    "embeddingCalls": { "min": 3, "max": 12 },
+    "summaryGenerated": 1,
+    "chunkIdsCreated": ">=3",
+    "mustNotHappen": [
+      "该文件的 chunk 不得被标记为 current（应为 deprecated）",
+      "不得因为缺少 front-matter 而跳过入库"
+    ]
+  }
+}

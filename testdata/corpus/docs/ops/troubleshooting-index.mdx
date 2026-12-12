@@ -1,0 +1,97 @@
+---
+title: 错误码总表
+owner: platform-support
+platform_version: v2.3
+tags: [ops, errors, troubleshooting, reference]
+updated: 2026-11-20
+---
+
+import { Callout } from '@paas/docs-ui';
+
+# 错误码总表
+
+平台所有面向用户的错误都带一个稳定的错误码。错误码**只增不改**：编号一旦发布就永久有效，语义变更会分配新编号。
+
+## 1. 按错误码查
+
+| 错误码 | 域 | 含义 | 首个排查动作 | 权威文档 |
+|---|---|---|---|---|
+| `ERR_AUTH_1003` | onboarding | SSO 组未映射到租户角色 | 核对 IdP 组名与租户角色映射表 | [租户接入与配额](../onboarding/tenant-onboarding.mdx) |
+| `ERR_BUILD_1042` | build | 依赖拉取失败（私有 registry 凭证缺失或过期） | 在构建日志中搜 `401` / `403` / `manifest unknown` | [构建流水线](../build/build-pipeline.mdx) |
+| `ERR_SCAN_2207` | scan | 镜像扫描命中 Critical 且 `scan.blockOn=critical` | 看扫描清单第一条的「修复版本」列 | [安全扫描门禁](../scan/security-scan-gate.mdx) |
+| `ERR_DEPLOY_3105` | deploy | 应用清单含未知字段或类型不符 | 错误信息里已给出字段路径与候选名 | [应用清单与 values 参考](../deploy/app-spec-and-values.mdx) |
+| `ERR_DEPLOY_3308` | deploy | 就绪探针在超时窗口内未就绪 | 手动请求 `deploy.readinessProbe.path` 看返回码 | [发布策略](../deploy/release-strategy.mdx) |
+| `ERR_NET_4021` | network | 子域名已被占用 | 在控制台「访问入口」搜索该子域名归属 | [网络与子域名](../network/ingress-and-subdomain.mdx) |
+| `ERR_NET_4150` | network | 出站目标不在允许清单 | 核对 `network.egress.allow` 是否包含该域名或 CIDR | [出站白名单](../network/egress-allowlist.mdx) |
+| `ERR_PG_5012` | data | PG Maker 实例配额超限 | 数一下该环境下已有实例数是否等于配额 | [PG Maker](../data/pg-maker.mdx) |
+| `ERR_IKS_6120` | compute | IKS 节点池资源不足，调度失败 | 看事件中是否含 `Insufficient cpu/memory` | [IKS 运行平台](../compute/runtime-iks.mdx) |
+| `ERR_IVM_6201` | compute | IVM 镜像模板不受支持 | 核对模板名是否在 IVM 支持列表内 | [IVM 运行平台](../compute/runtime-ivm.mdx) |
+
+## 2. 按阶段查
+
+部署链路是串行的，错误码的域基本对应阶段。**先定位阶段，再看错误码**比直接查错误码更快。
+
+```mermaid
+flowchart LR
+    A[接入<br/>ERR_AUTH_1003] --> B[构建<br/>ERR_BUILD_1042]
+    B --> C[扫描<br/>ERR_SCAN_2207]
+    C --> D[校验<br/>ERR_DEPLOY_3105]
+    D --> E[调度<br/>ERR_IKS_6120 / ERR_IVM_6201]
+    E --> F[就绪<br/>ERR_DEPLOY_3308]
+    F --> G[接入流量<br/>ERR_NET_4021 / ERR_NET_4150]
+    G --> H[运行期<br/>ERR_PG_5012]
+```
+
+| 阶段 | 错误码 | 判断信号 |
+|---|---|---|
+| 接入 | `ERR_AUTH_1003` | 能登录但看不到租户/项目 |
+| 构建 | `ERR_BUILD_1042` | 构建日志在依赖下载处中断 |
+| 扫描 | `ERR_SCAN_2207` | 构建成功但部署被阻断，扫描页有清单 |
+| 校验 | `ERR_DEPLOY_3105` | 部署未开始，错误信息含字段路径 |
+| 调度 | `ERR_IKS_6120`、`ERR_IVM_6201` | 实例长期 `Pending` |
+| 就绪 | `ERR_DEPLOY_3308` | 实例 `Running` 但不接流量 |
+| 网络 | `ERR_NET_4021`、`ERR_NET_4150` | 域名冲突，或运行期出站超时 |
+| 数据 | `ERR_PG_5012` | 申请实例时被拒 |
+
+## 3. 错误码的构成
+
+```text
+ERR_<DOMAIN>_<NUMBER>
+```
+
+| 段 | 规则 |
+|---|---|
+| `DOMAIN` | `AUTH` / `BUILD` / `SCAN` / `DEPLOY` / `NET` / `PG` / `IKS` / `IVM` |
+| `NUMBER` | 4 位，按域内顺序分配，不连续，不回收 |
+
+同一 domain 内编号不保证连续（`ERR_NET_4021` 与 `ERR_NET_4150` 之间有已下线的编号）。因此**不要**用编号推断顺序或语义。
+
+## 4. 与日志、代码的对应
+
+错误码在三个地方出现，排查时可以互相印证：
+
+| 位置 | 形态 |
+|---|---|
+| 用户界面 | 错误码 + 一句话说明 + 文档链接 |
+| 平台日志 | `error_code=ERR_DEPLOY_3308 tenant=... app=...` |
+| 平台代码 | `errors/messages.go` 中的文案表 |
+
+<Callout type="info">
+错误码文案与代码中的常量表一一对应。若界面文案与本文档不一致，以代码为准并提工单反馈文档——文档漂移是已知问题，参见 [v1 文档](../v1/values-reference.mdx) 中的历史遗留示例。
+</Callout>
+
+## 5. 提问时需要提供的信息
+
+向平台支持提工单时，带上以下信息可以把一轮往返省掉：
+
+1. 错误码；
+2. 租户名与服务名；
+3. 发生时间（精确到分钟，带时区）；
+4. 镜像摘要（`sha256:...`，不是标签）；
+5. 已尝试过的操作。
+
+## 相关文档
+
+- [系统拓扑](./topology.mdx)
+- [可观测性](./observability.mdx)
+- [构建流水线](../build/build-pipeline.mdx)

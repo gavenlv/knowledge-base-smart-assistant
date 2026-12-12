@@ -1,0 +1,79 @@
+---
+title: 旧版部署说明（v1）
+owner: platform-deploy
+platform_version: v1.8
+tags: [deploy, legacy, deprecated]
+updated: 2025-06-30
+deprecated: true
+superseded_by: /deploy/app-spec-and-values
+---
+
+import { Callout } from '@paas/docs-ui';
+
+# 旧版部署说明（v1）
+
+<Callout type="warning">
+本文适用于 v1.x。当前稳定版为 **v2.3**，部署方式已改为 `app.yaml` 清单驱动。
+仍在用 v1 的租户请参考 [应用清单与 values 参考](../deploy/app-spec-and-values.mdx) 迁移。
+</Callout>
+
+## 1. v1 与 v2 的核心差异
+
+| 项 | v1（已废弃） | v2.3（当前） |
+|---|---|---|
+| 部署入口 | 控制台表单或 `deploy.yaml` | `app.yaml` + 可选 `values.yaml` |
+| 子域名 | 租户自带 Ingress 与证书 | 平台统一分配 `<subdomain>.app.xxx` |
+| 镜像引用 | 标签（`latest` 常见） | 镜像摘要固定 |
+| 扫描 | 构建后提示，不阻断 | 部署门禁，可阻断 |
+| 资源字段 | `resources.cpu` / `resources.memory` | `resources.requests.cpu` / `resources.requests.memory` |
+| 发布策略 | 只有全量替换 | `rolling` / `blueGreen` / `canary` |
+
+## 2. v1 的部署方式
+
+```yaml
+# 旧版 deploy.yaml（仅存档，不要在新项目中使用）
+app:
+  name: order-api
+  image: registry.internal.example/order-api:latest
+resources:
+  cpu: "500m"
+  memory: "1Gi"
+domain:
+  host: order-api.corp.example
+  tlsSecret: order-api-tls
+```
+
+注意 `resources.cpu` 与 `resources.memory` 是**平铺**的，没有 `requests` / `limits` 之分。
+按 v1 写法提交到 v2 平台会返回 `ERR_DEPLOY_3105`，提示 `field "resources.cpu" not found`。
+
+## 3. 迁移步骤
+
+1. 把 `deploy.yaml` 改名为 `app.yaml`；
+2. `resources.cpu` → `resources.requests.cpu`，`resources.memory` → `resources.requests.memory`，并按实际用量补 `resources.limits.memory`；
+3. 删除 `domain` 段，改为 `network.subdomain`（值取旧 host 的第一段）；
+4. 把 `image` 中的 `:latest` 去掉（v2 不接受标签作为部署依据）；
+5. 若旧项目依赖自带证书，需登记到平台，否则 TLS 由平台统一签发。
+
+<Callout type="info">
+迁移期间两套配置可以并存：v2 平台忽略 `deploy.yaml`，不会因为文件残留而失败。清理可以放到迁移完成之后。
+</Callout>
+
+## 4. 仍未迁移的已知影响
+
+| 影响 | 说明 |
+|---|---|
+| 无法使用金丝雀发布 | v1 部署方式在 v2 平台不可用 |
+| 扫描不阻断 | 存在已知 Critical 的服务仍可能在线 |
+| 域名不可控 | 旧 host 逐渐被回收，回收前会通知 |
+| 文档不再更新 | 本文不再维护，错误信息可能与实际不符 |
+
+## 5. 为什么要保留这份文档
+
+旧版用户仍在提问，直接删除文档会让这批用户从「拿到过期答案」变成「拿不到答案」。
+因此本文保留但被标记为废弃，检索时降权，回答中会附带版本提示。
+
+## 相关文档
+
+- [应用清单与 values 参考](../deploy/app-spec-and-values.mdx)（当前版本）
+- [values 参考（v1）](./values-reference.mdx)
+- [错误码总表](../ops/troubleshooting-index.mdx)

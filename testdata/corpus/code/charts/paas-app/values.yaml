@@ -1,0 +1,80 @@
+# paas-app 默认 values
+# 平台在渲染前会覆盖 image.* 与平台标签，租户 values.yaml 无法覆盖这些保留键。
+
+replicaCount: 2
+
+image:
+  # 由平台注入，格式为 <registry>/<tenant>/<app>
+  repository: ""
+  # 由平台注入，部署以摘要固定，不使用 tag
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# 平台注入：租户与项目标识，用于准入控制与计费
+paas:
+  tenant: ""
+  project: ""
+  app: ""
+  environment: ""
+
+service:
+  port: 8080
+  targetPort: 8080
+
+ingress:
+  # 由平台统一管理，租户 values.yaml 中的 ingress 段会被忽略
+  enabled: true
+  className: paas-ingress
+
+resources:
+  requests:
+    cpu: "500m"
+    memory: "1Gi"
+  limits:
+    memory: "2Gi"
+
+probes:
+  readiness:
+    path: /healthz
+    initialDelaySeconds: 10
+    timeoutSeconds: 2
+    periodSeconds: 10
+    failureThreshold: 3
+  liveness:
+    path: /healthz
+    initialDelaySeconds: 30
+    timeoutSeconds: 2
+    periodSeconds: 20
+    failureThreshold: 5
+
+deploy:
+  strategy: rolling
+  canary:
+    steps: [10, 30, 60]
+    metricGate: error_rate
+  blueGreen:
+    holdSeconds: 1800
+
+env: []
+
+# 仅允许挂载平台提供的存储类
+persistence:
+  enabled: false
+  size: 10Gi
+  storageClass: paas-ssd
+
+securityContext:
+  runAsNonRoot: true
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: false
+  capabilities:
+    drop:
+      - ALL
+
+# 与 network.egress.allow 对应，实际生效由平台网络策略渲染
+egress:
+  allow: []
+
+scan:
+  blockOn: critical
+  waivers: []

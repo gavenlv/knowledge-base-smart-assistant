@@ -1,0 +1,68 @@
+---
+title: Azure 运行平台
+owner: platform-runtime
+platform_version: v2.3
+tags: [compute, azure]
+updated: 2026-09-12
+---
+
+import { Callout } from '@paas/docs-ui';
+
+# Azure 运行平台
+
+`runtime.provider: azure` 时，平台把服务部署到 AKS。
+
+## 配置
+
+```yaml
+runtime:
+  provider: azure
+  region: eastasia
+  # 可选：节点池规格族，默认 standard
+  nodeFamily: memoryOptimized
+```
+
+支持的区域：`eastasia`、`southeastasia`、`westeurope`、`eastus`。
+
+`nodeFamily` 可选值：`standard`、`memoryOptimized`、`computeOptimized`。
+选择 `memoryOptimized` 适合 JVM 或 .NET 大堆服务，但对小规格请求会有最低计费粒度。
+
+## 身份与权限
+
+服务通过 Azure Workload Identity 访问托管身份（Managed Identity）。
+
+| 场景 | 做法 |
+|---|---|
+| 访问 Blob Storage | 绑定托管身份并授予 `Storage Blob Data Reader` |
+| 访问 Key Vault | 授予 `Key Vault Secrets User`，仅限具体密钥 |
+| 访问 Azure SQL | 使用托管身份连接，避免在连接串里放密码 |
+
+## 入口与证书
+
+入站经 Application Gateway 承担，支持 WAF 规则组。
+若服务需要 WebSocket，需在控制台显式开启，默认关闭。
+
+## 资源与扩缩容
+
+- 建议显式设置 `resources.limits.memory`，否则默认等于请求值，容易在峰值被 OOM 杀掉；
+- JVM 服务请把堆上限设置在容器内存限制的 70% 左右，剩余内存留给堆外与元空间；
+- 扩缩容基于 CPU 与内存双指标，取较大值。
+
+## 出站访问
+
+默认出站经平台出口，仅允许公共 HTTPS 与平台内部服务。访问 VNet 内私有地址需要在 `network.egress.allow` 登记，未登记返回 `ERR_NET_4150`。
+
+## 已知限制
+
+| 限制 | 说明 |
+|---|---|
+| 不支持 Windows 容器 | 需要 Windows 基座时走 IVM 试点流程 |
+| 不支持 hostNetwork | — |
+| 存储类仅支持托管磁盘 | 不支持挂载外部 NFS，需要时改用 IKS |
+| 单环境最大服务数 | 20 |
+
+## 相关文档
+
+- [AWS 运行平台](./runtime-aws.mdx)
+- [PG Maker](../data/pg-maker.mdx)
+- [发布策略](../deploy/release-strategy.mdx)
